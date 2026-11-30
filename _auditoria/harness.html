@@ -165,7 +165,8 @@
         id: o.id, tipo: o.tipo, escopo: o.escopo, inicio: o.inicio, fim: o.fim,
         dias: o.dias || null, data: o.data || null,
         vigenciaInicio: o.vigenciaInicio || null, vigenciaFim: o.vigenciaFim || null,
-        encerradaEm: o.encerradaEm || null, excecoes: [],
+        encerradaEm: o.encerradaEm || null,
+        excecoes: (o.excecoes || []).map(function (x) { return x.data; }),
         cadeiras: o.cadeirasAlocadas ? o.cadeirasAlocadas.slice() : null
       });
     });
@@ -328,6 +329,32 @@
       if (resumo) itens.push(resumo);
       global.__indices[agId] = itens;
       log('atualizarIndice ' + agId + '/' + id + ' · índice com ' + itens.length);
+      return ok(true);
+    },
+    /* A transação de várias ocupações (30/11/2026): lê CÓPIAS do índice e do
+       banco, deixa o store decidir e só então aplica tudo — recusa sem tocar
+       em nada, como o Firestore. */
+    transacaoOcupacoes: function (ler, decidir) {
+      if (global.__recusarGravacao) return global.Promise.reject(new Error('gravação recusada pelo harness'));
+      if (!banco) montarBanco();
+      var lido = { indices: {}, ocupacoes: {} };
+      (ler.indices || []).forEach(function (ag) { if (ag) lido.indices[ag] = copia(global.__indices[ag] || []); });
+      (ler.ocupacoes || []).forEach(function (id) {
+        if (!id) return;
+        var d = banco.ocupacoes && banco.ocupacoes[id];
+        var o = d ? copia(d.dados) : null;
+        if (o) o.id = id;
+        lido.ocupacoes[id] = o;
+      });
+      var plano = decidir(lido);
+      if (typeof plano === 'string') return global.Promise.reject({ conflito: true, mensagem: plano });
+      Object.keys(plano.gravar || {}).forEach(function (id) { noBanco('ocupacoes', id, plano.gravar[id]); });
+      (plano.apagar || []).forEach(function (id) { foraDoBanco('ocupacoes', id); });
+      Object.keys(plano.indices || {}).forEach(function (ag) { global.__indices[ag] = copia(plano.indices[ag]); });
+      log('transacao · grava ' + Object.keys(plano.gravar || {}).join(',') + ' · apaga ' +
+        (plano.apagar || []).join(',') + ' · índices ' + Object.keys(plano.indices || {}).map(function (ag) {
+          return ag + '(' + global.__indices[ag].length + ')';
+        }).join(','));
       return ok(true);
     }
   };

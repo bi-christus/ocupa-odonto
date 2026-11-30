@@ -40,12 +40,22 @@
                           abre preenchido com ela e grava por
                           S.editarReserva. Só da coordenação
                           (`agenda.editar`), e vale para qualquer data —
-                          passada inclusive: é correção, não lançamento. */
+                          passada inclusive: é correção, não lançamento.
+     opcoes.encontro      a OCORRÊNCIA de uma recorrência (30/11/2026): o
+                          formulário abre como pontual, preenchido com a
+                          recorrência naquela data, e grava por
+                          S.editarEncontro — só aquele encontro muda.
+                          Também só da coordenação. */
   function montar(alvo, opcoes) {
     opcoes = opcoes || {};
     var u = S.usuario();
-    var doc = opcoes.editar || null;
+    var encontro = opcoes.encontro || null;
+    var doc = opcoes.editar || (encontro ? S.encontroComoReserva(encontro) : null);
     var editando = !!doc;
+    /* Na disputa de cadeiras do formulário: a reserva editada não disputa
+       com ela mesma; o encontro editado tira só a data DELE da recorrência. */
+    var ignorarId = editando && !encontro ? doc.id : undefined;
+    var alterando = encontro ? { id: encontro.origemId, data: encontro.data } : undefined;
     var podeRec = editando ? S.pode('agenda.editar') : S.pode('agenda.criarRecorrente');
     var podePont = editando ? S.pode('agenda.editar') : S.pode('agenda.criarPontual');
     if (!podeRec && !podePont) {
@@ -120,7 +130,9 @@
     };
     if (editando) {
       aplicarReserva(doc);
-      global.Avisos.preparar(doc.id);
+      /* O aviso do encontro alterado não precisa do "antes": ele é a própria
+         recorrência, que o servidor lê. */
+      if (!encontro) global.Avisos.preparar(doc.id);
     } else aplicarInicial(opcoes.inicial);
     /* Na edição o horário gravado vale como está: encaixá-lo na janela de
        hoje mudaria a reserva sem ninguém pedir. */
@@ -674,6 +686,14 @@
 
       /* Dizer que o pedido NÃO segura o horário é obrigatório: quem pede
          assume que pedir já garante, e aí descobre no dia. */
+      if (encontro) {
+        corpo.appendChild(C.el('div', {
+          class: 'alert', style: 'margin-bottom:16px',
+          text: 'Só o encontro de ' + C.nomeDia(C.weekday(encontro.data), true) + ', ' + C.fmtDiaAno(encontro.data) +
+            ' muda. A recorrência e os outros encontros ficam como estão; na agenda, este aparece como alterado ' +
+            'e pode ser desfeito depois.'
+        }));
+      }
       if (editando && doc.tipo === 'pontual' && S.situacaoDe(doc) === 'pendente') {
         corpo.appendChild(C.el('div', {
           class: 'alert', style: 'margin-bottom:16px',
@@ -909,7 +929,7 @@
           ? S.disponibilidade({
             agrupamentoId: l.agrupamentoId, escopo: l.escopo, datas: datas,
             inicio: l.inicio, fim: l.fim, quantidade: qtd || 0,
-            ignorarId: editando ? doc.id : undefined,
+            ignorarId: ignorarId, alterando: alterando,
             extras: extras.filter(function (x) { return x.agrupamentoId === l.agrupamentoId; })
               .map(function (x) { return x.item; })
           })
@@ -971,7 +991,7 @@
             if (!S.agrupamento(p[0])) return;
             var d = S.disponibilidade({
               agrupamentoId: p[0], escopo: p[1], datas: r.datas, inicio: l.inicio, fim: l.fim,
-              ignorarId: editando ? doc.id : undefined,
+              ignorarId: ignorarId, alterando: alterando,
               extras: an.linhas.filter(function (o) { return o.i < r.i && o.l.agrupamentoId === p[0] && o.disp; })
                 .map(function (o) {
                   return itemVirtual(o.l, o.semCad ? [] : o.disp.sugestao || o.disp.livres.slice(0, o.qtd || 0), o.semCad);
@@ -1205,15 +1225,25 @@
       var l = form.linhas[0];
       acao.disabled = true;
       acao.textContent = 'Salvando…';
-      S.editarReserva(doc.id, {
+      var dados = {
         agrupamentoId: l.agrupamentoId, escopo: l.escopo,
         disciplinaId: vinculoGravavel(), responsavelId: form.responsavelId,
         tipoAtividade: form.tipo, descricao: form.descricao, cor: form.cor,
         cadeiras: inteiro(l.cadeiras), inicio: l.inicio, fim: l.fim,
         data: l.data, dias: form.dias,
         vigenciaInicio: form.vigenciaInicio, vigenciaFim: form.vigenciaFim
-      }).then(function (r) {
-        if (r && r.ok) {
+      };
+      (encontro ? S.editarEncontro(encontro.origemId, encontro.data, dados) : S.editarReserva(doc.id, dados)).then(function (r) {
+        if (r && r.ok && encontro) {
+          var p = r.encontro;
+          C.toast('Encontro de ' + C.fmtDia(encontro.data) + ' alterado · ' + p.inicio + '–' + p.fim +
+            (p.data !== encontro.data ? ' em ' + C.fmtDia(p.data) : '') + ' · ' +
+            S.rotuloEscopoCurto(p.agrupamentoId, p.escopo) +
+            (!S.cadeirasDe(p).length || S.ehIntegral(p) ? '' : ' · cadeiras ' + S.textoCadeiras(S.cadeirasDe(p))) +
+            '. As outras semanas continuam iguais.');
+          criarFaixasExtras();
+          if (opcoes.aoRegistrar) opcoes.aoRegistrar(p, modo);
+        } else if (r && r.ok) {
           C.toast('Ocupação atualizada · ' + S.rotuloReserva(doc) + ' · ' +
             S.rotuloEscopoCurto(doc.agrupamentoId, doc.escopo) +
             (!S.cadeirasDe(doc).length || S.ehIntegral(doc) ? ''

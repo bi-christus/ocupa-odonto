@@ -188,8 +188,27 @@ function bloco(ctx, item, ap, papel) {
       break;
 
     case 'restaurada':
+      /* Vale para o encontro que estava cancelado e para o que estava
+         ALTERADO e foi desfeito (30/11/2026): nos dois casos ele volta a ser
+         o da recorrência, que é o que as linhas abaixo mostram. */
       nomear('Encontro restaurado', 'encontros restaurados', 'Restaurado por');
-      b.frase = 'O encontro de ' + dataLonga(C, ap.data) + ', que estava cancelado, voltou a valer.';
+      b.frase = 'O encontro de ' + dataLonga(C, ap.data) + ' voltou a valer como na recorrência, ' +
+        'no horário e na clínica de sempre.';
+      break;
+
+    case 'encontro':
+      /* O "antes" é a recorrência naquela data; o "agora" é o encontro como
+         ficou. As linhas são as do encontro alterado. */
+      b.mudancas = mudancas(S, C, a, o);
+      if (!b.mudancas.length) return null;
+      nomear('Encontro alterado', 'encontros alterados', 'Alterado por');
+      b.linhas = linhas(S, C, o);
+      b.chamada = disciplinaCurta(S, o) + ', ' + quandoCurto(C, o);
+      b.frase = papel === 'anterior'
+        ? quem + ' alterou o encontro de ' + dataLonga(C, ap.data) + ', que passou a ter outra pessoa como ' +
+          'professor coordenador.'
+        : quem + ' alterou só o encontro de ' + dataLonga(C, ap.data) + '. Os demais encontros da recorrência ' +
+          'continuam como estão. Veja o que mudou.';
       break;
 
     case 'encerrada':

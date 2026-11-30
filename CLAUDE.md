@@ -111,7 +111,7 @@ hora, pelo snapshot de `autorizados`.
 | `turmas` | auto | **legado, sem tela desde 05/10/2026** — `disciplinaId`, `codigo`, `professorCoordenadorId`, `periodoLetivo`; lida só para as reservas antigas acharem disciplina e professor |
 | `alunos` | auto | **legado, sem tela** — `nome`, `matricula`, `periodo`; lida só para o nome das atribuições antigas |
 | `matriculas` | `{turmaId}__{alunoId}` | **não é mais lida** (o vínculo de alunos saiu com a turma) |
-| `ocupacoes` | auto | `tipo`, `agrupamentoId`, `escopo`, `inicio`, `fim`, `disciplinaId`, `responsavelId`, `tipoAtividade`, `descricao`, `cor` (id da paleta ou nulo; 30/10/2026), `cadeirasPedidas`, `cadeirasAlocadas[]`, `criadoPor`, `criadoEm`, `editadoPor`, `editadoEm`, `excecoes[]`, `excluidaEm`, `excluidaPor`, `motivoExclusao` · recorrente: `dias[]`, `vigenciaInicio`, `vigenciaFim`, `periodoLetivo`, `encerradaEm` · pontual: `data`, `situacao`, `motivoRecusa`, `decididoPor`, `decididoEm` · **legado**: `turmaId` e `observacao` (antes de 05/10/2026), `titulo` (antes de 17/09/2026), `cadeiras` (antes de 17/09/2026, ignorado) |
+| `ocupacoes` | auto | `tipo`, `agrupamentoId`, `escopo`, `inicio`, `fim`, `disciplinaId`, `responsavelId`, `tipoAtividade`, `descricao`, `cor` (id da paleta ou nulo; 30/10/2026), `cadeirasPedidas`, `cadeirasAlocadas[]`, `criadoPor`, `criadoEm`, `editadoPor`, `editadoEm`, `excecoes[]` (`data`, `motivo`, `registradoPor`, `registradoEm`, e `alteradaPara` quando o encontro foi alterado; 30/11/2026), `excluidaEm`, `excluidaPor`, `motivoExclusao` · recorrente: `dias[]`, `vigenciaInicio`, `vigenciaFim`, `periodoLetivo`, `encerradaEm` · pontual: `data`, `situacao`, `motivoRecusa`, `decididoPor`, `decididoEm`, `origemRecorrenciaId` e `dataOriginal` (só no encontro alterado; 30/11/2026) · **legado**: `turmaId` e `observacao` (antes de 05/10/2026), `titulo` (antes de 17/09/2026), `cadeiras` (antes de 17/09/2026, ignorado) |
 | `manutencoes` | auto | `protocolo`, `clinicaId`, `cadeira`, `categoria`, `criticidade`, `motivo`, `abertoPor`, `abertoEm`, `previsaoRetorno`, `status`, `fechadoPor`, `fechadoEm`, `laudo`, `impacto{}` |
 | `atribuicoes` | auto | `chave`, `clinicaId`, `cadeira`, `nome`, `alunoId` (nulo nos registros novos), `data`, `registradoPor`, `registradoEm` — desde 05/10/2026 é só o NOME anotado na cadeira |
 | `indices` | `ag1`–`ag6` | `agrupamentoId`, `itens[]` — cada item com `cadeiras[]` (ou `null`/ausente = integral) |
@@ -313,6 +313,98 @@ preenchido pelos leitores do legado, e grava por `S.editarReserva(id, dados)`.
   continuava alocando 8.
 - Grava `turmaId: null`, `editadoPor`, `editadoEm`.
 
+### Editar UM encontro da recorrência (30/11/2026)
+
+Pedido da Elisa (coordenação): "editar apenas um dia de uma recorrência" — a
+aula de segunda que começa mais cedo, sem cancelar e lançar pontual à mão.
+Botão **"Editar este encontro"** no detalhe do encontro da recorrência, ao
+lado de "Cancelar ocupação" (`agenda.editar`, só coordenação; o professor
+ainda não pede alteração de encontro). Abre o mesmo formulário de edição
+(`Registro.montar(alvo, { encontro: ocorrência })`), como pontual,
+preenchido com a recorrência naquela data (`S.encontroComoReserva`), e grava
+por `S.editarEncontro(regraId, data, dados)`. Muda horário, data, lugar,
+quantidade, disciplina, professor, tipo, descrição e cor — de um encontro só.
+
+**O desenho: exceção + pontual, na MESMA transação.**
+
+- A recorrência ganha uma exceção naquela data com `alteradaPara` (o id da
+  pontual nova). A pontual nova é aprovada, herda o que o formulário não
+  mudou e guarda `origemRecorrenciaId` e `dataOriginal`. Assim o encontro
+  alterado passa por índice, alocação, agenda, relatórios e folhas como
+  qualquer pontual, sem formato novo no índice.
+- As duas gravações vão por `N.transacaoOcupacoes(ler, decidir)` — a
+  transação de VÁRIAS ocupações que entrou nesse dia: lê índices e
+  documentos, o store decide (`decidir` devolve a mensagem do choque ou o
+  plano `{ gravar, apagar, indices }`) e tudo é escrito junto. Nunca grave
+  a exceção por `set(..., {merge:true})` separado: é o defeito do "Criar
+  pulando" (ver "Impressão e PDF"), que já derrubou o sistema. E só marque
+  documento que o banco leu: merge em documento que sumiu cria órfão.
+- Dentro da transação a recorrência entra JÁ com a exceção (relida do banco),
+  senão o encontro novo disputaria cadeira com o encontro que ele substitui.
+  As cadeiras da recorrência são a preferência (`escolherComPreferencia`, a
+  mesma escolha de `editarReserva`). Faltou cadeira: nada é gravado, nem a
+  exceção nem a pontual, e a mensagem começa com "O encontro não foi
+  alterado." A conferência da transação é `validarNaTransacao`, que saiu de
+  `gravarOcupacaoNaNuvem` para as duas usarem a MESMA regra.
+- No formulário, `S.disponibilidade({ alterando: { id, data } })` tira só
+  aquela data da recorrência (ela continua disputando as outras, inclusive a
+  nova, se o encontro mudar de dia).
+- Faixa a mais no formulário (manhã e noite sem a tarde) vira pontual comum,
+  como em qualquer edição.
+
+**Na tela.** A ocorrência ganhou `marca` (o que se desenha: `recorrente` ou
+`pontual`) além de `origem` (o documento, que decide como cancelar e
+editar). O encontro alterado é `origem: 'pontual'`, `marca: 'recorrente'`,
+`alterado: true`, `regraId`, `dataOriginal`: aparece como a aula do
+semestre (sem o âmbar), com o lápis (`U.icone('alterado')`) e título de
+recorrente, conta como recorrente no filtro, no CSV ("Recorrente (encontro
+alterado)") e na folha (traço contínuo). **Tela que desenha o tipo de
+reserva lê `o.marca`, não `o.origem`.** O detalhe diz "Encontro da
+recorrência, alterado só neste dia/nesta semana" e mostra "Era" (a
+recorrência naquela data); botões: Cancelar ocupação, Alterar cadeiras,
+Desfazer alteração e Editar este encontro (que aí é `editarReserva` da
+pontual). Não tem "Excluir reserva".
+
+**O ciclo de vida, decidido assim:**
+
+- **Editar de novo**: é editar a pontual (`editarReserva`); `origemRecorrenciaId`
+  e `dataOriginal` ficam.
+- **Desfazer** (`S.desfazerAlteracao`, e o "Restaurar" da exceção, que delega
+  para ele): apaga a pontual e tira a exceção na mesma transação, reconferindo
+  a recorrência com as cadeiras dela (`fixo`). Se alguém reservou as cadeiras
+  da recorrência naquela data, nada muda e a mensagem diz por quê. Nunca
+  restaure a exceção sozinha: o encontro apareceria duas vezes.
+- **Cancelar o encontro alterado**: modal de recorrente (com motivo;
+  "Encerrar a recorrência" usa `regraId` e `dataOriginal`). A pontual sai e a
+  exceção deixa de ser "alterado" e vira cancelamento comum, com o motivo —
+  juntas. Professor responsável também cancela, como sempre.
+- **Excluir a recorrência**: os encontros alterados vão juntos para a lixeira,
+  na mesma transação e com a MESMA `excluidaEm`. A lixeira lista só a
+  recorrência ("com 1 encontro alterado, que volta junto"). **Recuperar** traz
+  a recorrência e depois cada encontro, um por vez, pela própria transação
+  (sem e-mail à parte); o que não couber fica na lixeira, e o toast diz.
+- **Encerrar a recorrência**: os encontros alterados com `dataOriginal` a
+  partir do encerramento vão para a lixeira (motivo "Recorrência encerrada a
+  partir de …"), recuperáveis um a um. Os anteriores ficam.
+- Editar a RECORRÊNCIA não mexe nos encontros alterados (as exceções ficam).
+- Contagens: o encontro alterado ativo conta como encontro ("Restantes" da
+  aba Recorrências, "Encontros" do CSV de recorrências, que ganhou a coluna
+  "Encontros alterados"; "Exceções" ali passou a ser só cancelamento). A aba
+  "Por disciplina" conta o encontro uma vez (a recorrência não tem encontro
+  naquela data) e lista o documento com a etiqueta "Alterado". No modal de
+  exceções cada uma aparece como "alterado" (Ver, Desfazer) ou "cancelado"
+  (Restaurar); o botão da linha diz "1 cancelada · 1 alterada".
+
+**E-mail**: evento `encontro` (o item é a pontual nova, sem `data`). O
+servidor lê também a recorrência de origem (`carregar` busca
+`origemRecorrenciaId`) e confirma as duas pontas: a pontual aponta para
+recorrência e data, e a exceção daquela data aponta de volta (`alteradaPara`),
+registrada por quem chama, há pouco. O "antes" é a recorrência naquela data
+— sem bilhete. Texto: "Encontro alterado", com o de → para. Desfazer avisa
+como `restaurada` (o texto passou a ser "voltou a valer como na recorrência",
+que serve aos dois casos); cancelar o alterado avisa como `cancelada` com
+data.
+
 ### Disciplina sem turma (05/10/2026)
 
 **Turma deixou de existir como cadastro.** Saíram o cadastro de turma, o código
@@ -495,7 +587,8 @@ no dia do deploy.
 
 O professor coordenador (`S.responsavelDe`) recebe e-mail quando **outra
 pessoa** mexe numa reserva dele: criada em nome dele, pedido aprovado ou
-recusado, editada, cadeiras trocadas, encontro cancelado ou restaurado,
+recusado, editada, cadeiras trocadas, um encontro alterado (30/11/2026),
+encontro cancelado ou restaurado,
 pontual cancelada, recorrência encerrada, reserva excluída ou recuperada.
 Trocou de professor na edição, recebem os dois. Quem agiu nunca recebe.
 
@@ -1113,6 +1206,12 @@ Em 25/11/2026 entraram, com o envio DESLIGADO, os avisos por e-mail ao
 professor (função `/api/avisos`, `js/avisos.js` e a chave em Parâmetros).
 Verificados no harness nos três perfis e em 40 testes da função, sem enviar
 e-mail nenhum e sem tocar no banco de produção.
+
+Em 30/11/2026 (pedido da Elisa), "Editar este encontro": muda uma data da
+recorrência sem mexer na regra — exceção + pontual na mesma transação, com
+desfazer, cancelar, excluir/recuperar e encerrar coerentes. Verificado no
+harness nos três perfis (com o e-mail pela função local) e em 42 testes da
+função; nenhum e-mail real e nada gravado em produção.
 
 ### Pendências
 

@@ -12,7 +12,7 @@
 const RECENTE = 15 * 60 * 1000;
 
 const EVENTOS = ['criada', 'aprovada', 'recusada', 'editada', 'cadeiras',
-  'cancelada', 'restaurada', 'encerrada', 'excluida', 'recuperada'];
+  'cancelada', 'restaurada', 'encerrada', 'excluida', 'recuperada', 'encontro'];
 
 /* Com `data` (encontro de recorrente) ou sem (a pontual inteira). */
 const COM_DATA = { cancelada: 'opcional', restaurada: 'obrigatoria' };
@@ -24,7 +24,9 @@ function precisaBilhete(item) {
 
 function nao(motivo) { return { ok: false, motivo: motivo }; }
 
-/* ctx: { S, C, conta, agora }  ·  depois: documento lido agora, ou null
+/* ctx: { S, C, conta, agora, docs }  ·  depois: documento lido agora, ou null
+   (`docs` são todos os documentos lidos, por id — o encontro alterado precisa
+   da recorrência de onde veio, que não é o item do aviso)
    antes: bilhete conferido, ou null.
    Devolve { ok, o, antes, para: [{ id, papel }] } ou { ok:false, motivo }. */
 function apurar(item, ctx, depois, antes) {
@@ -127,6 +129,27 @@ function apurar(item, ctx, depois, antes) {
       if (!S.pode('agenda.excluir')) return nao('sem_permissao');
       if (S.estaExcluida(d) || !S.estaExcluida(a)) return nao('nao_confere');
       return feito(d);
+
+    case 'encontro': {
+      /* Um encontro da recorrência alterado só naquela data (30/11/2026). O
+         item é a PONTUAL nova; o "antes" é a própria recorrência naquela
+         data, lida do banco — ela não muda, só ganha a exceção. O banco
+         precisa confirmar as duas pontas: a pontual aponta para a
+         recorrência e para a data, e a exceção da recorrência naquela data
+         aponta de volta para a pontual, registrada por quem chama. */
+      if (!S.pode('agenda.editar')) return nao('sem_permissao');
+      if (!pontual || !d.origemRecorrenciaId || !C.dataValida(d.dataOriginal)) return nao('nao_confere');
+      if (d.criadoPor !== eu || ctx.agora - depois.criadoEm > RECENTE) return nao('nao_confere');
+      if (S.estaExcluida(d) || S.situacaoDe(d) !== 'aprovada') return nao('nao_confere');
+      const origem = ctx.docs ? ctx.docs[d.origemRecorrenciaId] : null;
+      const r = origem ? origem.dados : null;
+      if (!r || r.tipo !== 'recorrente' || S.estaExcluida(r)) return nao('nao_confere');
+      const ex = (Array.isArray(r.excecoes) ? r.excecoes : []).find((x) => x && x.data === d.dataOriginal);
+      if (!ex || ex.alteradaPara !== item.id || ex.registradoPor !== eu) return nao('nao_confere');
+      /* A recorrência como era NAQUELA data: um encontro só, como a pontual. */
+      const era = Object.assign({}, r, { tipo: 'pontual', data: d.dataOriginal, excecoes: [] });
+      return feito(d, { antes: era, data: d.dataOriginal, para: para(d, era) });
+    }
   }
   return nao('nao_confere');
 }

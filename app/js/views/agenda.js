@@ -49,7 +49,9 @@
     if (filtros.disciplinaId && o.disciplinaId !== filtros.disciplinaId) return false;
     if (filtros.professorId && o.responsavelId !== filtros.professorId) return false;
     if (!filtros.ambientes[o.ambiente]) return false;
-    if (!filtros.tipos[o.origem]) return false;
+    /* Pela MARCA: o encontro alterado de uma recorrência é pontual no banco,
+       mas na agenda continua sendo a aula recorrente. */
+    if (!filtros.tipos[o.marca || o.origem]) return false;
     if (!filtros.niveis[o.nivel]) return false;
     return true;
   }
@@ -184,7 +186,8 @@
      preenchimento do próprio bloco. */
   function marcasDoBloco(o) {
     return C.el('span', { class: 'marcas' }, [
-      U.icone(o.origem === 'pontual' ? 'pontual' : 'recorrente'),
+      U.icone(o.marca === 'pontual' ? 'pontual' : 'recorrente'),
+      o.alterado ? U.icone('alterado') : null,
       o.nivel === 'pos' ? U.icone('pos') : null
     ]);
   }
@@ -285,7 +288,9 @@
         C.el('p', { style: 'margin:0;font-size:13.5px;line-height:1.6',
           text: o.tipo === 'pontual'
             ? 'A atividade sai da agenda e o horário fica livre para outra reserva.'
-            : 'A recorrência sai da agenda inteira — todos os encontros do semestre — e os horários ficam livres.' }),
+            : 'A recorrência sai da agenda inteira — todos os encontros do semestre' +
+              (S.encontrosAlteradosDe(o).some(function (p) { return !S.estaExcluida(p); })
+                ? ', inclusive os encontros alterados dela' : '') + ' — e os horários ficam livres.' }),
         C.el('p', {
           class: 'muted', style: 'margin:0;font-size:12.5px;line-height:1.6',
           text: 'Não é definitivo: fica na aba Excluídas e pode ser recuperada. ' +
@@ -320,13 +325,21 @@
        o horário pode ter sido ocupado enquanto a reserva estava excluída. */
     S.recuperarReserva(o.id).then(function (r) {
       if (r && r.ok) {
+        var enc = r.encontros;
         C.toast('Reserva recuperada · ' + S.rotuloReserva(o) + (r.realocada
-          ? ' · as cadeiras de antes foram tomadas, ficou com ' + S.textoCadeiras(S.cadeirasDe(o)) : '') + '.');
+          ? ' · as cadeiras de antes foram tomadas, ficou com ' + S.textoCadeiras(S.cadeirasDe(o)) : '') +
+          (enc && enc.voltaram ? ' · ' + C.plural(enc.voltaram, 'encontro alterado voltou', 'encontros alterados voltaram') : '') +
+          (enc && enc.ficaram.length ? ' · ' + (enc.ficaram.length === 1
+            ? 'o encontro alterado de ' + C.fmtDia(enc.ficaram[0].data) + ' ficou'
+            : enc.ficaram.length + ' encontros alterados ficaram') + ' na lixeira: faltam cadeiras' : '') + '.');
       }
       global.App.recarregar();
     });
   }
 
+  function juntos(r) {
+    return S.encontrosAlteradosDe(r).filter(function (p) { return p.excluidaEm === r.excluidaEm; }).length;
+  }
   function listaExcluidas() {
     var lista = S.reservasExcluidas();
     if (!lista.length) {
@@ -343,10 +356,19 @@
     lista.forEach(function (o) {
       corpo.appendChild(C.el('tr', {}, [
         C.el('td', {}, C.el('span', {
-          class: 'badge ' + (o.tipo === 'pontual' ? 'soft' : 'neutral'),
-          text: o.tipo === 'pontual' ? 'Pontual' : 'Recorrente'
+          class: 'badge ' + (o.tipo === 'pontual' && !o.origemRecorrenciaId ? 'soft' : 'neutral'),
+          text: o.origemRecorrenciaId ? 'Encontro alterado' : o.tipo === 'pontual' ? 'Pontual' : 'Recorrente'
         })),
-        C.el('td', { text: S.rotuloReserva(o) }),
+        C.el('td', {}, [
+          C.el('div', { text: S.rotuloReserva(o) }),
+          /* Os encontros alterados que foram junto com a recorrência voltam
+             com ela, e não são listados à parte. */
+          o.tipo === 'recorrente' && juntos(o) ? C.el('div', { class: 'muted', style: 'font-size:12px',
+            text: 'com ' + C.plural(juntos(o), 'encontro alterado', 'encontros alterados') + ', que volta' +
+              (juntos(o) > 1 ? 'm' : '') + ' junto' }) : null,
+          o.origemRecorrenciaId ? C.el('div', { class: 'muted', style: 'font-size:12px',
+            text: 'da recorrência, no lugar do encontro de ' + C.fmtDia(o.dataOriginal) }) : null
+        ]),
         C.el('td', { text: S.rotuloEscopoCurto(o.agrupamentoId, o.escopo) + ' · ' +
           C.plural(S.quantidadeDe(o), 'cadeira', 'cadeiras') }),
         C.el('td', { style: 'font-size:12.5px', text: o.tipo === 'pontual'
@@ -425,9 +447,12 @@
     if (!doc) { C.toast('Reserva não encontrada.'); return; }
     var slot = C.el('div');
     U.modal({
-      titulo: doc.tipo === 'pontual' ? (S.situacaoDe(doc) === 'pendente' ? 'Editar pedido' : 'Editar ocupação') : 'Editar recorrência',
+      titulo: doc.tipo === 'pontual'
+        ? (S.situacaoDe(doc) === 'pendente' ? 'Editar pedido' : doc.origemRecorrenciaId ? 'Editar encontro' : 'Editar ocupação')
+        : 'Editar recorrência',
       subtitulo: S.rotuloReserva(doc) + ' · ' + S.rotuloEscopoCurto(doc.agrupamentoId, doc.escopo) +
-        (doc.tipo === 'pontual' ? ' · ' + C.fmtDiaAno(doc.data) : ' · ' + C.listaDias(doc.dias) + ' · vale para todos os encontros'),
+        (doc.tipo === 'pontual' ? ' · ' + C.fmtDiaAno(doc.data) + (doc.origemRecorrenciaId ? ' · encontro alterado da recorrência' : '')
+          : ' · ' + C.listaDias(doc.dias) + ' · vale para todos os encontros'),
       largura: '840px',
       conteudo: slot
     });
@@ -438,6 +463,60 @@
     });
   }
 
+  /* "Editar este encontro" (30/11/2026): o mesmo formulário, aberto com a
+     recorrência NAQUELA data. Grava um encontro alterado — exceção na
+     recorrência e uma pontual com os dados novos, na mesma transação. */
+  function editarEncontro(o) {
+    if (!S.pode('agenda.editar')) { C.toast('Somente a coordenação edita encontros.'); return; }
+    var r = S.reservaPorId(o.origemId);
+    if (!r || o.origem !== 'recorrente') { C.toast('Recorrência não encontrada.'); return; }
+    var slot = C.el('div');
+    U.modal({
+      titulo: 'Editar este encontro',
+      subtitulo: S.rotuloReserva(r) + ' · ' + C.nomeDia(C.weekday(o.data), true) + ', ' + C.fmtDiaAno(o.data) +
+        ' · só esta data',
+      largura: '840px',
+      conteudo: slot
+    });
+    global.Registro.montar(slot, {
+      compacto: true,
+      encontro: o,
+      aoRegistrar: function () { U.fecharModal(); global.App.recarregar(); }
+    });
+  }
+
+  /* Devolve a data ao horário da recorrência. Pode falhar: as cadeiras da
+     recorrência podem ter sido reservadas por outra ocupação naquela data
+     depois da alteração — aí nada muda, e o toast do store diz por quê. */
+  function desfazerAlteracao(r, data) {
+    if (!S.pode('agenda.editar')) { C.toast('Somente a coordenação desfaz a alteração de um encontro.'); return; }
+    var ex = S.excecaoEm(r, data);
+    var p = S.encontroDaExcecao(ex);
+    U.confirmar({
+      titulo: 'Desfazer alteração',
+      subtitulo: S.rotuloReserva(r),
+      rotulo: 'Desfazer alteração',
+      conteudo: C.el('div', {}, [
+        C.el('p', { style: 'margin:0' }, [
+          'O encontro de ', C.el('b', { text: C.nomeDia(C.weekday(data), true) + ', ' + C.fmtDiaAno(data) }),
+          ' volta ao horário da recorrência: ' + r.inicio + '–' + r.fim + ' · ' +
+          S.rotuloEscopoCurto(r.agrupamentoId, r.escopo) + '.'
+        ]),
+        p ? C.el('p', { class: 'muted', style: 'margin:12px 0 0' },
+          'O encontro alterado (' + C.fmtDia(p.data) + ' · ' + p.inicio + '–' + p.fim + ' · ' +
+          S.rotuloEscopoCurto(p.agrupamentoId, p.escopo) + ') sai da agenda.') : null
+      ])
+    }, function () {
+      if (!S.pode('agenda.editar')) return;
+      S.desfazerAlteracao(r.id, data).then(function (res) {
+        if (res && res.ok) C.toast('Alteração desfeita · o encontro de ' + C.fmtDia(data) + ' voltou ao horário da recorrência.');
+        else if (res && res.mensagem && !res.erro) C.toast(res.mensagem);
+        global.App.recarregar();
+      });
+      global.App.recarregar();
+    });
+  }
+
   /* ── Leituras de escopo compartilhadas ────────────────────────────── */
   /* O preenchimento diz o AMBIENTE (amb-clinica, amb-dupla, amb-pre) na
      recorrente; a PONTUAL é âmbar, com borda tracejada, por cima do ambiente
@@ -445,7 +524,7 @@
      reserva (`com-cor cor-*`) vence as duas no preenchimento; o tracejado,
      o ícone e as listras da pré-clínica continuam dizendo o resto. */
   function classeEvento(o, base) {
-    return base + ' amb-' + o.ambiente + (o.origem === 'pontual' ? ' pontual' : '') +
+    return base + ' amb-' + o.ambiente + (o.marca === 'pontual' ? ' pontual' : '') + (o.alterado ? ' alterado' : '') +
       (o.nivel === 'pos' ? ' nivel-pos' : '') + (o.cor ? ' com-cor cor-' + o.cor : '');
   }
 
@@ -771,7 +850,9 @@
       ' · ' + o.inicio + '–' + o.fim +
       (o.semCadeiras ? '' : ' · ' + C.plural(o.cadeiras, 'cadeira', 'cadeiras') +
         (o.integral ? ' (clínica inteira)' : ' (' + S.textoCadeiras(o.cadeirasLista) + ')')) +
-      (o.descricao ? ' · ' + o.descricao : '');
+      (o.descricao ? ' · ' + o.descricao : '') +
+      (!o.alterado ? '' : o.dataOriginal === o.data ? ' · encontro alterado só neste dia'
+        : ' · encontro de ' + C.fmtDia(o.dataOriginal) + ' remarcado para este dia');
   }
   function evento(o, estilo) {
     return C.el('button', {
@@ -959,9 +1040,17 @@
     var fim = fimEfetivoDaRegra(r);
     var ini = deISO > r.vigenciaInicio ? deISO : r.vigenciaInicio;
     if (!fim || ini > fim) return 0;
+    /* O encontro alterado ainda acontece (só mudou): conta. */
     return S.datasDaRegra(r.dias, ini, fim).filter(function (d) {
-      return !temExcecao(r, d);
+      return !temExcecao(r, d) || S.alteracaoAtiva(S.excecaoEm(r, d));
     }).length;
+  }
+  /* "2 canceladas · 1 alterada" — a exceção de alteração não é falta. */
+  function rotuloExcecoes(r) {
+    var alt = r.excecoes.filter(function (ex) { return !!ex.alteradaPara; }).length;
+    var canc = r.excecoes.length - alt;
+    return [canc ? C.plural(canc, 'cancelada', 'canceladas') : null,
+      alt ? C.plural(alt, 'alterada', 'alteradas') : null].filter(Boolean).join(' · ');
   }
 
   function listaRecorrencias() {
@@ -1014,7 +1103,7 @@
           : C.el('span', { class: 'num', text: String(restantes) })),
         C.el('td', { class: 'right', style: 'white-space:nowrap' }, [
           r.excecoes.length ? C.el('button', {
-            class: 'btn-ghost', text: C.plural(r.excecoes.length, 'exceção', 'exceções'),
+            class: 'btn-ghost', text: rotuloExcecoes(r), title: 'Datas em que a recorrência não acontece como de costume',
             onclick: function () { verExcecoes(r); }
           }) : null,
           /* Editar vale até para a recorrência encerrada: corrigir o que
@@ -1044,20 +1133,54 @@
     return C.el('div', { class: 'rolagem-x' }, tabela);
   }
 
+  /* A exceção de ALTERAÇÃO (30/11/2026) aparece como "alterado", com o
+     encontro como ficou e o botão Desfazer — restaurá-la como cancelamento
+     deixaria o encontro alterado E o da recorrência na mesma data. */
+  function linhaAlterada(r, ex) {
+    var p = S.encontroDaExcecao(ex);
+    var onde = !p ? 'o encontro alterado não existe mais'
+      : (S.estaExcluida(p) ? 'na lixeira · ' : 'para ') + C.nomeDia(C.weekday(p.data)) + ', ' + C.fmtDia(p.data) +
+        ' · ' + p.inicio + '–' + p.fim + ' · ' + S.rotuloEscopoCurto(p.agrupamentoId, p.escopo) +
+        (S.escopoSemCadeiras(p.agrupamentoId, p.escopo) ? '' : ' · ' + C.plural(S.quantidadeDe(p), 'cadeira', 'cadeiras'));
+    return C.el('tr', {}, [
+      C.el('td', { class: 'num', style: 'width:110px', text: C.fmtDiaAno(ex.data) }),
+      C.el('td', {}, [
+        C.el('div', {}, [C.el('span', { class: 'badge neutral', text: 'alterado' }), ' ' + onde]),
+        C.el('div', { class: 'muted', style: 'font-size:12px',
+          text: S.nomePessoa(ex.registradoPor) + ' · ' + C.fmtCarimbo(ex.registradoEm) })
+      ]),
+      C.el('td', { class: 'right', style: 'width:150px;white-space:nowrap' }, [
+        p && !S.estaExcluida(p) ? C.el('button', {
+          class: 'btn-ghost', text: 'Ver',
+          onclick: function () {
+            U.fecharModal();
+            var occ = S.ocorrenciasDoDia(p.data).filter(function (x) { return x.origemId === p.id; })[0];
+            if (occ) detalhe(occ);
+          }
+        }) : null,
+        S.pode('agenda.editar') ? C.el('button', {
+          class: 'btn-ghost', style: 'margin-left:10px', text: 'Desfazer',
+          onclick: function () { U.fecharModal(); desfazerAlteracao(r, ex.data); }
+        }) : null
+      ])
+    ]);
+  }
+
   function verExcecoes(r) {
     U.modal({
       titulo: 'Exceções · ' + S.rotuloReserva(r),
-      subtitulo: 'Datas em que a recorrência não acontece',
-      largura: '620px',
+      subtitulo: 'Datas em que a recorrência não acontece como de costume',
+      largura: '660px',
       conteudo: C.el('table', { class: 'table' }, C.el('tbody', {}, r.excecoes.map(function (ex) {
+        if (ex.alteradaPara) return linhaAlterada(r, ex);
         return C.el('tr', {}, [
           C.el('td', { class: 'num', style: 'width:110px', text: C.fmtDiaAno(ex.data) }),
           C.el('td', {}, [
-            C.el('div', { text: ex.motivo }),
+            C.el('div', {}, [C.el('span', { class: 'badge soft', text: 'cancelado' }), ' ' + ex.motivo]),
             C.el('div', { class: 'muted', style: 'font-size:12px',
               text: S.nomePessoa(ex.registradoPor) + ' · ' + C.fmtCarimbo(ex.registradoEm) })
           ]),
-          C.el('td', { class: 'right', style: 'width:100px' },
+          C.el('td', { class: 'right', style: 'width:150px' },
             S.pode('agenda.cancelarQualquer') ? C.el('button', {
               class: 'btn-ghost', text: 'Restaurar',
               onclick: function () {
@@ -1246,12 +1369,19 @@
       var quando = o.tipo === 'pontual'
         ? C.nomeDia(C.weekday(o.data)) + ', ' + C.fmtDiaAno(o.data)
         : C.listaDias(o.dias) + ' · ' + C.fmtDia(o.vigenciaInicio) + ' a ' + C.fmtDia(fimEfetivoDaRegra(o));
+      /* O encontro alterado é uma linha à parte (é um documento), mas a grade
+         de cima o conta uma vez só: a recorrência não tem encontro naquela
+         data. */
+      var alt = !!o.origemRecorrenciaId;
       corpo.appendChild(C.el('tr', { style: sit === 'recusada' ? 'opacity:.55' : '' }, [
         C.el('td', {}, C.el('span', {
-          class: 'badge ' + (o.tipo === 'pontual' ? 'soft' : 'neutral'),
-          text: o.tipo === 'pontual' ? 'Pontual' : 'Recorrente'
+          class: 'badge ' + (o.tipo === 'pontual' && !alt ? 'soft' : 'neutral'),
+          text: alt ? 'Alterado' : o.tipo === 'pontual' ? 'Pontual' : 'Recorrente'
         })),
-        C.el('td', { style: 'font-size:12.5px', text: quando }),
+        C.el('td', { style: 'font-size:12.5px' }, [
+          C.el('div', { text: quando }),
+          alt ? C.el('div', { class: 'muted', text: 'no lugar do encontro de ' + C.fmtDia(o.dataOriginal) + ' da recorrência' }) : null
+        ]),
         C.el('td', { class: 'num', text: o.inicio + '–' + o.fim }),
         C.el('td', {}, [marcadorAmbiente(S.ambienteDe(o.agrupamentoId, o.escopo)),
           ' ' + S.rotuloEscopoCurto(o.agrupamentoId, o.escopo)]),
@@ -1290,6 +1420,9 @@
     var d = S.disciplina(o.disciplinaId);
     var ambientes = { clinica: 'Clínica de atendimento', dupla: 'As duas clínicas do agrupamento', pre: 'Pré-clínica',
       espaco: 'Ambiente sem cadeiras — reservado inteiro' };
+    /* Encontro alterado: a recorrência de onde ele veio, para dizer como era. */
+    var regra = o.alterado ? S.reservaPorId(o.regraId) : null;
+    var podeEditar = S.pode('agenda.editar');
 
     var conteudo = C.el('div', { class: 'stack', style: 'gap:0' }, [
       U.kv('Onde', C.el('span', {}, [marcadorAmbiente(o.ambiente), ' ' + S.rotuloEscopo(o.agrupamentoId, o.escopo)])),
@@ -1303,7 +1436,18 @@
       U.kv('Horário', o.inicio + '–' + o.fim + ' · ' + C.fmtHoras(C.duracaoH(o.inicio, o.fim))),
       U.kv('Tipo', C.el('span', {}, [marcasDoBloco(o), ' ' + (o.origem === 'recorrente'
         ? 'Aula recorrente do semestre · ' + S.rotuloTipoAtividade(o.nivel)
+        : o.alterado ? 'Encontro da recorrência, alterado só ' + (o.dataOriginal === o.data ? 'neste dia' : 'nesta semana') +
+          ' · ' + S.rotuloTipoAtividade(o.nivel)
         : S.rotuloTipoAtividade(o.tipoAtividade) + ' · ocorrência única')])),
+      /* Como era: a recorrência naquela data. É o que "Desfazer alteração"
+         devolve. */
+      o.alterado ? U.kv('Era', regra
+        ? C.nomeDia(C.weekday(o.dataOriginal), true) + ', ' + C.fmtDiaAno(o.dataOriginal) + ' · ' +
+          regra.inicio + '–' + regra.fim + ' · ' + S.rotuloEscopoCurto(regra.agrupamentoId, regra.escopo) +
+          (S.escopoSemCadeiras(regra.agrupamentoId, regra.escopo) ? ''
+            : ' · ' + C.plural(S.quantidadeDe(regra), 'cadeira', 'cadeiras')) +
+          (S.estaExcluida(regra) ? ' (a recorrência está excluída)' : '')
+        : C.fmtDiaAno(o.dataOriginal) + ' · a recorrência não existe mais') : null,
       U.kv(o.nivel === 'pos' ? 'Especialização' : 'Disciplina',
         d ? S.rotuloDisciplinaLongo(d) : (o.disciplinaId ? 'Disciplina removida' : 'Outros')),
       U.kv('Professor coordenador', S.nomePessoa(o.responsavelId)),
@@ -1326,8 +1470,10 @@
       acoes: [
         /* Excluir age no DOCUMENTO, não nesta data: numa recorrente derruba o
            semestre inteiro. Por isso o rótulo é diferente de "Cancelar
-           ocupação", que tira só este encontro. */
-        S.pode('agenda.excluir') ? C.el('button', {
+           ocupação", que tira só este encontro. O encontro alterado não tem
+           exclusão própria: ele sai cancelado, desfeito, ou junto com a
+           recorrência. */
+        S.pode('agenda.excluir') && !o.alterado ? C.el('button', {
           class: 'btn btn-danger', style: 'margin-right:auto',
           text: o.origem === 'recorrente' ? 'Excluir recorrência' : 'Excluir reserva',
           onclick: function () {
@@ -1346,10 +1492,24 @@
           class: 'btn btn-outline', text: 'Alterar cadeiras',
           onclick: function () { global.Cadeiras.escolher(bruta, function () { global.App.recarregar(); }); }
         }) : null,
+        /* Desfazer devolve a data ao horário da recorrência, apagando o
+           encontro alterado — o "Restaurar" da exceção faz o mesmo. */
+        podeEditar && o.alterado && regra && !S.estaExcluida(regra) ? C.el('button', {
+          class: 'btn btn-outline', text: 'Desfazer alteração',
+          onclick: function () { U.fecharModal(); desfazerAlteracao(regra, o.dataOriginal); }
+        }) : null,
+        /* Só ESTA data (30/11/2026): vira um encontro alterado, e a
+           recorrência e as outras semanas ficam como estão. */
+        podeEditar && o.origem === 'recorrente' && bruta ? C.el('button', {
+          class: 'btn btn-outline', text: 'Editar este encontro',
+          onclick: function () { U.fecharModal(); editarEncontro(o); }
+        }) : null,
         /* Editar age na RESERVA inteira (numa recorrente, todos os
-           encontros), e em qualquer data — passada inclusive. */
-        S.pode('agenda.editar') && bruta ? C.el('button', {
-          class: 'btn btn-outline', text: o.origem === 'recorrente' ? 'Editar recorrência' : 'Editar',
+           encontros), e em qualquer data — passada inclusive. No encontro
+           alterado, a reserva É o encontro. */
+        podeEditar && bruta ? C.el('button', {
+          class: 'btn btn-outline',
+          text: o.origem === 'recorrente' ? 'Editar recorrência' : o.alterado ? 'Editar este encontro' : 'Editar',
           onclick: function () { U.fecharModal(); editarOcupacao(bruta); }
         }) : null,
         o.semCadeiras ? null : C.el('button', {
@@ -1379,7 +1539,9 @@
       return;
     }
 
-    if (o.origem === 'pontual') {
+    /* O encontro alterado de uma recorrência cancela como encontro de
+       recorrência — com motivo, que fica registrado na exceção dela. */
+    if (o.origem === 'pontual' && !o.alterado) {
       /* Cancelar apaga o documento: o e-mail de aviso precisa do que ele
          dizia, e o servidor guarda isso antes do clique. */
       global.Avisos.preparar(o.origemId);
@@ -1468,9 +1630,11 @@
         C.toast('Encontro de ' + C.fmtDia(o.data) + ' cancelado.');
       } else {
         /* `encerradaEm` é o primeiro dia inválido, então o encontro desta
-           data já deixa de existir: a exceção seria redundante. */
-        S.encerrarRecorrencia(o.origemId, o.data);
-        C.toast('Recorrência encerrada a partir de ' + C.fmtDia(o.data) + '.');
+           data já deixa de existir: a exceção seria redundante. No encontro
+           alterado, a recorrência é a de origem e a data é a dele nela. */
+        var regraId = o.alterado ? o.regraId : o.origemId, desde = o.alterado ? o.dataOriginal : o.data;
+        S.encerrarRecorrencia(regraId, desde);
+        C.toast('Recorrência encerrada a partir de ' + C.fmtDia(desde) + '.');
       }
       U.fecharModal();
       if (aoConcluir) aoConcluir();

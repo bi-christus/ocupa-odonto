@@ -203,7 +203,10 @@
     recorrente: ['m17 2 4 4-4 4', 'M3 11v-1a4 4 0 0 1 4-4h14', 'm7 22-4-4 4-4', 'M21 13v1a4 4 0 0 1-4 4H3'],
     pontual: ['M8 2v4', 'M16 2v4', 'M3 10h18', 'M11 14h1v4', { x: 3, y: 4, w: 18, h: 18, rx: 2 }],
     pos: ['M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z',
-      'M22 10v6', 'M6 12.5V16a6 3 0 0 0 12 0v-3.5']
+      'M22 10v6', 'M6 12.5V16a6 3 0 0 0 12 0v-3.5'],
+    /* O lápis: encontro de recorrência alterado só naquela data (30/11/2026). */
+    alterado: ['M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z',
+      'm15 5 4 4']
   };
   function icone(nome, rotulo) {
     var svg = document.createElementNS(SVG_NS, 'svg');

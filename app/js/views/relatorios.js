@@ -444,7 +444,7 @@
         S.nomeAgrupamento(o.agrupamentoId), S.rotuloEscopo(o.agrupamentoId, o.escopo),
         ambientes[o.ambiente] || '',
         o.inicio, o.fim, decimal(C.duracaoH(o.inicio, o.fim)),
-        o.origem === 'recorrente' ? 'Recorrente' : 'Pontual',
+        o.alterado ? 'Recorrente (encontro alterado)' : o.marca === 'recorrente' ? 'Recorrente' : 'Pontual',
         S.rotuloTipoAtividade(o.nivel),
         o.titulo, d ? S.rotuloDisciplinaLongo(d) : '', o.descricao,
         S.nomePessoa(o.responsavelId), o.semCadeiras ? '' : o.cadeiras,
@@ -479,19 +479,25 @@
     if (barrado('relatorios.ver')) return;
     var linhas = [['Código', 'Disciplina', 'Nível', 'Descrição/Turma', 'Professor coordenador', 'Agrupamento',
       'Escopo', 'Dias', 'Início', 'Fim', 'Cadeiras', 'Números das cadeiras', 'Vigência início',
-      'Vigência fim', 'Encontros', 'Exceções']];
+      'Vigência fim', 'Encontros', 'Exceções', 'Encontros alterados']];
     S.recorrenciasAtivas().forEach(function (r) {
       var d = S.disciplinaDe(r);
       var fim = fimEfetivoDaRegra(r);
       /* Só conta a exceção que cai dentro da vigência efetiva: subtrair o
          total de exceções da contagem podia devolver negativo em regra
-         encerrada antes do primeiro encontro. */
+         encerrada antes do primeiro encontro. O encontro ALTERADO (30/11/2026)
+         continua sendo encontro — só mudou de horário ou de lugar —, então
+         conta em "Encontros" e não em "Exceções". */
+      var alterados = 0;
       var datas = (fim && fim >= r.vigenciaInicio)
         ? S.datasDaRegra(r.dias, r.vigenciaInicio, fim).filter(function (dia) {
-          for (var i = 0; i < r.excecoes.length; i++) if (r.excecoes[i].data === dia) return false;
-          return true;
+          var ex = S.excecaoEm(r, dia);
+          if (!ex) return true;
+          if (S.alteracaoAtiva(ex)) { alterados++; return true; }
+          return false;
         })
         : [];
+      var canceladas = r.excecoes.filter(function (ex) { return !S.alteracaoAtiva(ex); }).length;
       /* Pela guarda de `d`: disciplina apagada por fora não pode derrubar a
          exportação inteira. */
       linhas.push([
@@ -502,7 +508,8 @@
         S.quantidadeDe(r), S.ehIntegral(r) ? 'clínica inteira' : S.textoCadeiras(S.cadeirasDe(r)),
         C.fmtDiaAno(r.vigenciaInicio), C.fmtDiaAno(fim),
         datas.length,
-        r.excecoes.length
+        canceladas,
+        alterados
       ]);
     });
     C.baixarCSV('recorrencias-do-semestre.csv', linhas);

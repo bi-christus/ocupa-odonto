@@ -248,6 +248,65 @@
     });
   }
 
+  /* ── Transação de VÁRIAS ocupações (30/11/2026) ───────────────────────
+     Para o que mexe em dois documentos que não podem divergir: o encontro
+     alterado de uma recorrência (a exceção na regra E a pontual nova),
+     desfazer essa alteração, cancelar o encontro alterado, e excluir ou
+     encerrar a recorrência levando junto os encontros alterados dela.
+     Gravar a exceção por um `set` separado, correndo com a transação da
+     pontual, é o defeito que já derrubou o sistema uma vez (ver o "Criar
+     pulando" em store.js): aqui tudo vai no mesmo `runTransaction`.
+
+       ler.indices    agrupamentos cujos índices são lidos
+       ler.ocupacoes  ocupações lidas (null quando o documento não existe)
+       decidir(lido)  lido = { indices: { agrupamentoId: itens },
+                               ocupacoes: { id: documento | null } }
+                      devolve a mensagem do choque (string), ou o plano:
+                      { gravar: { id: dados (merge) }, apagar: [ids],
+                        indices: { agrupamentoId: itens } }
+
+     Como em `gravarOcupacao`, esta camada não sabe de regra: quem decide é
+     o store. Toda leitura vem antes de toda escrita, e se o Firestore repetir
+     a transação por disputa, `decidir` roda de novo sobre o que foi relido. */
+  function unicos(lista) {
+    var saida = [];
+    (lista || []).forEach(function (x) { if (x && saida.indexOf(String(x)) === -1) saida.push(String(x)); });
+    return saida;
+  }
+  function transacaoOcupacoes(ler, decidir) {
+    var ags = unicos(ler.indices), ids = unicos(ler.ocupacoes);
+    function refIndice(ag) { return db.collection('indices').doc(ag); }
+    function refOcup(id) { return db.collection('ocupacoes').doc(id); }
+    return db.runTransaction(function (t) {
+      var leituras = ags.map(function (ag) { return t.get(refIndice(ag)); })
+        .concat(ids.map(function (id) { return t.get(refOcup(id)); }));
+      return global.Promise.all(leituras).then(function (lidos) {
+        var lido = { indices: {}, ocupacoes: {} };
+        ags.forEach(function (ag, i) {
+          var d = lidos[i];
+          lido.indices[ag] = (d.exists && d.data() && d.data().itens) ? d.data().itens : [];
+        });
+        ids.forEach(function (id, i) {
+          var d = lidos[ags.length + i];
+          if (!d.exists) { lido.ocupacoes[id] = null; return; }
+          var o = d.data() || {};
+          o.id = id;
+          lido.ocupacoes[id] = o;
+        });
+        var plano = decidir(lido);
+        if (typeof plano === 'string') return global.Promise.reject({ conflito: true, mensagem: plano });
+        Object.keys(plano.gravar || {}).forEach(function (id) {
+          t.set(refOcup(id), plano.gravar[id], { merge: true });
+        });
+        (plano.apagar || []).forEach(function (id) { t['delete'](refOcup(id)); });
+        Object.keys(plano.indices || {}).forEach(function (ag) {
+          t.set(refIndice(ag), { agrupamentoId: ag, itens: plano.indices[ag] }, { merge: true });
+        });
+        return true;
+      });
+    });
+  }
+
   /* Atualiza só o resumo no índice — usado quando a ocupação muda de
      vigência ou é encerrada, sem sair do sistema. */
   function atualizarIndice(agrupamentoId, ocupacaoId, resumo) {
@@ -272,6 +331,7 @@
     assinarVivas: assinarVivas, encerrarAssinaturas: encerrarAssinaturas,
     novoId: novoId, gravar: gravar, apagar: apagar, apagarVarios: apagarVarios,
     gravarOcupacao: gravarOcupacao, removerOcupacao: removerOcupacao,
-    desindexarOcupacao: desindexarOcupacao, atualizarIndice: atualizarIndice
+    desindexarOcupacao: desindexarOcupacao, atualizarIndice: atualizarIndice,
+    transacaoOcupacoes: transacaoOcupacoes
   };
 })(window);

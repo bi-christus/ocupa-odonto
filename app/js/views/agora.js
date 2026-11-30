@@ -385,7 +385,7 @@
         var baseAlt = dupla ? altura : ALTURA_FAIXA;
         var sub = baseAlt / divisor;
         trilha.appendChild(C.el('button', {
-          class: 'tl-blk amb-' + o.ambiente + (o.origem === 'pontual' ? ' pontual' : '') +
+          class: 'tl-blk amb-' + o.ambiente + (o.marca === 'pontual' ? ' pontual' : '') +
             (st === 'em_andamento' ? ' agora' : ''),
           style: 'left:' + ((a - ini) / span * 100) + '%;width:' + ((b - a) / span * 100) +
             '%;top:' + (baseTopo + niveis[k] * sub + 3) + 'px;height:' + Math.max(8, sub - 6) + 'px',
@@ -394,7 +394,8 @@
           onclick: function () { global.Agenda.detalhe(o); }
         }, [
           C.el('span', { class: 'marcas' }, [
-            U.icone(o.origem === 'pontual' ? 'pontual' : 'recorrente'),
+            U.icone(o.marca === 'pontual' ? 'pontual' : 'recorrente'),
+            o.alterado ? U.icone('alterado') : null,
             o.nivel === 'pos' ? U.icone('pos') : null
           ]),
           o.inicio + '–' + o.fim + ' · ' + o.titulo + ' · ' + o.cadeiras + ' cad.'

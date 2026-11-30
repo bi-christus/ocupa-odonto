@@ -355,8 +355,8 @@
             })
           ]),
           C.el('span', {
-            class: 'badge ' + (o.origem === 'recorrente' ? 'neutral' : 'soft'),
-            text: o.origem === 'recorrente' ? 'Recorrente' : 'Pontual'
+            class: 'badge ' + (o.marca === 'recorrente' ? 'neutral' : 'soft'),
+            text: o.alterado ? 'Recorrente · alterado' : o.marca === 'recorrente' ? 'Recorrente' : 'Pontual'
           }),
           conjunta ? C.el('span', { class: 'badge conjunta', text: 'Conjunta' }) : null,
           o.nivel === 'pos' ? C.el('span', { class: 'badge soft', text: 'Pós' }) : null,
