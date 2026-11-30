@@ -144,7 +144,12 @@ function criar(op) {
     ]);
     const docs = {};
     ids.forEach((id, i) => { docs[id] = r1[4][i]; });
-    const reservas = r1[4].filter(Boolean).map((d) => d.dados)
+    /* O encontro alterado de uma recorrência (30/11/2026) vem com a
+       recorrência de onde saiu: é o "antes" dele. */
+    const origens = unicos(r1[4].filter(Boolean).map((d) => d.dados.origemRecorrenciaId))
+      .filter((x) => ID.test(x) && !(x in docs));
+    (await Promise.all(origens.map((id) => banco.ler('ocupacoes', id, t)))).forEach((d, i) => { docs[origens[i]] = d; });
+    const reservas = Object.keys(docs).map((k) => docs[k]).filter(Boolean).map((d) => d.dados)
       .concat(Object.keys(antes).map((k) => antes[k].dados));
 
     /* Na disciplina sem `professores` o vínculo ainda é herdado das turmas
@@ -197,7 +202,7 @@ function criar(op) {
 
     const loja = await Ocupa.montar(quem.conta, lido.acervo);
     if (!loja.aceito) throw new Recusa(403, 'acesso');
-    const ctx = { S: loja.S, C: loja.C, conta: quem.conta, agora: t0 };
+    const ctx = { S: loja.S, C: loja.C, conta: quem.conta, agora: t0, docs: lido.docs };
 
     /* Uma mensagem por pessoa, com todas as reservas dela deste envio. */
     const porPessoa = new Map();

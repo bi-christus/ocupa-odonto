@@ -155,7 +155,7 @@
     var a = Math.max(ini, C.toMin(o.inicio)), b = Math.min(ini + span, C.toMin(o.fim));
     if (b <= a) return null;
     return C.el('div', {
-      class: 'g-barra' + (o.origem === 'pontual' ? ' pontual' : ''),
+      class: 'g-barra' + (o.marca === 'pontual' ? ' pontual' : ''),
       style: 'left:' + ((a - ini) / span * 100) + '%;width:' + ((b - a) / span * 100) + '%;' +
         'top:' + (d.faixa * ALTURA_FAIXA) + 'pt'
     }, [

@@ -36,6 +36,7 @@ async function montar(conta, acervo) {
     assinarVivas: () => {}, encerrarAssinaturas: () => {},
     sair: nada, gravar: nada, apagar: nada, apagarVarios: nada,
     gravarOcupacao: nada, removerOcupacao: nada, desindexarOcupacao: nada, atualizarIndice: nada,
+    transacaoOcupacoes: nada,
     novoId: () => 'nao-grava'
   };
   FONTES.forEach((f) => f(window));

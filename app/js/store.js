@@ -691,7 +691,11 @@
       subtitulo: subtituloDisciplina(b.d),
       responsavelId: b.responsavelId,
       tipoAtividade: 'aula', nivel: b.nivel, ambiente: b.ambiente,
-      descricao: b.descricao, cor: b.cor
+      descricao: b.descricao, cor: b.cor,
+      /* `marca` é o que a TELA desenha (recorrente ou pontual); `origem` é o
+         documento por trás, que decide como cancelar e editar. As duas só
+         divergem no encontro alterado — ver `ocorrenciaDePontual`. */
+      marca: 'recorrente', alterado: false
     };
   }
   /* Título DERIVADO: tipo + disciplina, ou tipo + quem pediu quando a
@@ -706,8 +710,15 @@
     return rotuloTipoAtividade(p.tipoAtividade) + ' · ' +
       (d ? rotuloDisciplina(d) : did ? 'Disciplina removida' : nomePessoa(responsavelDe(p)));
   }
+  /* O ENCONTRO ALTERADO (30/11/2026) é uma pontual com `origemRecorrenciaId`
+     e `dataOriginal`: a recorrência ganhou uma exceção naquela data e a
+     pontual guarda o encontro como ele ficou. Na tela ele continua sendo a
+     aula do semestre — marca de recorrente, título de recorrente, mais o
+     lápis de "alterado" —, porque é isso que ele é para quem lê a agenda;
+     o âmbar da pontual diria "atividade avulsa", e não é. */
   function ocorrenciaDePontual(p) {
     var b = baseDaOcorrencia(p);
+    var alterado = !!p.origemRecorrenciaId;
     return {
       chave: 'p:' + p.id,
       origem: 'pontual', origemId: p.id,
@@ -716,14 +727,19 @@
       disciplinaId: b.disciplinaId,
       cadeiras: b.cadeiras, cadeirasLista: b.cadeirasLista, integral: b.integral,
       semCadeiras: b.semCadeiras, disciplinaRotulo: b.disciplinaRotulo,
-      titulo: tituloPontual(p),
+      titulo: alterado
+        ? (b.d ? rotuloDisciplina(b.d) : (b.disciplinaId ? 'Disciplina removida' : 'Sem disciplina'))
+        : tituloPontual(p),
       subtitulo: subtituloDisciplina(b.d),
       /* Só existe em ocupação gravada antes da mudança. O detalhe da agenda
          mostra quando houver, para o texto que alguém escreveu não sumir. */
       tituloOriginal: p.titulo || '',
       responsavelId: b.responsavelId,
       tipoAtividade: p.tipoAtividade, nivel: b.nivel, ambiente: b.ambiente,
-      descricao: b.descricao, cor: b.cor
+      descricao: b.descricao, cor: b.cor,
+      marca: alterado ? 'recorrente' : 'pontual', alterado: alterado,
+      regraId: alterado ? p.origemRecorrenciaId : null,
+      dataOriginal: alterado ? p.dataOriginal : null
     };
   }
 
@@ -948,10 +964,18 @@
   /* Itens do CACHE na forma do índice: o que segura cadeira neste
      agrupamento — reservas ativas e aprovadas. Pedido pendente e reserva
      excluída ficam de fora, como ficam fora do índice. */
-  function itensLocais(agrupamentoId, ignorarId) {
+  /* `alterando` ({ id, data }) é o formulário de "Editar este encontro": a
+     recorrência entra com aquela data já como exceção — o encontro novo
+     substitui o dela ali, mas ela continua disputando cadeira em todas as
+     outras datas, inclusive na nova, se o encontro mudar de dia. */
+  function itensLocais(agrupamentoId, ignorarId, alterando) {
     return recorrenciasAtivas().concat(pontuaisAtivas()).filter(function (o) {
       return o.agrupamentoId === agrupamentoId && o.id !== ignorarId;
-    }).map(resumoDaOcupacao);
+    }).map(function (o) {
+      var it = resumoDaOcupacao(o);
+      if (alterando && o.id === alterando.id) it.excecoes = it.excecoes.concat([alterando.data]);
+      return it;
+    });
   }
 
   /* Quanto cabe, para o formulário: dado onde, quando e quantas, diz quais
@@ -964,7 +988,7 @@
     var pool = poolDoEscopo(ag, q.escopo);
     var alvo = { id: q.ignorarId || '__novo', escopo: q.escopo, inicio: q.inicio, fim: q.fim };
     var lista = estado.parametros.bloquearSobreposicao !== false
-      ? disputas(ag, alvo, itensLocais(ag, q.ignorarId).concat(q.extras || []), q.datas)
+      ? disputas(ag, alvo, itensLocais(ag, q.ignorarId, q.alterando).concat(q.extras || []), q.datas)
       : [];
     var tomadas = tomadasPor(lista);
     var livres = pool.filter(function (n) { return !tomadas[n]; });
@@ -1057,10 +1081,87 @@
   }
   /* Lixeira: as duas coleções juntas, da exclusão mais recente para a mais
      antiga, que é a ordem em que alguém procura o que acabou de apagar. */
+  /* O encontro alterado que foi para a lixeira JUNTO com a recorrência (a
+     mesma marca de exclusão) não é listado à parte: ele volta com ela. */
   function reservasExcluidas() {
     return estado.recorrencias.concat(estado.pontuais)
-      .filter(estaExcluida)
+      .filter(function (o) { return estaExcluida(o) && !foiComARegra(o); })
       .sort(function (a, b) { return String(b.excluidaEm).localeCompare(String(a.excluidaEm)); });
+  }
+  function foiComARegra(p) {
+    if (!p || !p.origemRecorrenciaId) return false;
+    var r = porId(estado.recorrencias, p.origemRecorrenciaId);
+    return !!r && estaExcluida(r) && r.excluidaEm === p.excluidaEm;
+  }
+
+  /* ── Encontro alterado (30/11/2026) ───────────────────────────────────
+     "Editar este encontro" muda UMA data de uma recorrência sem tocar na
+     regra nem nas outras semanas. No banco são dois documentos, gravados na
+     MESMA transação (`N.transacaoOcupacoes`):
+       · a recorrência ganha uma exceção naquela data, com `alteradaPara`
+         apontando para a pontual nova;
+       · a pontual nova guarda o encontro como ficou, com
+         `origemRecorrenciaId` e `dataOriginal`, já aprovada e herdando o
+         que o formulário não mudou (disciplina, professor, tipo, cor,
+         descrição).
+     Assim o encontro alterado passa pelo índice, pela alocação de cadeiras,
+     pela agenda, pelos relatórios e pelas folhas como qualquer pontual, sem
+     formato novo no índice.
+
+     O que acontece com ele depois:
+       · editar de novo     é editar a pontual (`editarReserva`);
+       · desfazer           apaga a pontual e tira a exceção, juntos, e a
+                            data volta ao horário da recorrência;
+       · cancelar           apaga a pontual e a exceção vira cancelamento
+                            comum, com motivo — juntos;
+       · excluir a regra    leva os encontros alterados para a lixeira com a
+                            mesma marca, e recuperar a regra os traz de volta;
+       · encerrar a regra   leva para a lixeira os encontros alterados de
+                            datas a partir do encerramento (recuperáveis um
+                            a um, como qualquer reserva excluída). */
+  function excecaoEm(r, data) {
+    var l = (r && r.excecoes) || [];
+    for (var i = 0; i < l.length; i++) if (l[i] && l[i].data === data) return l[i];
+    return null;
+  }
+  /* A pontual que hoje faz as vezes do encontro daquela exceção, ou null
+     (exceção de cancelamento, ou alteração cuja pontual saiu). Excluída
+     também conta: ela pode voltar da lixeira. */
+  function encontroDaExcecao(ex) {
+    return ex && ex.alteradaPara ? porId(estado.pontuais, ex.alteradaPara) : null;
+  }
+  /* Exceção de alteração cujo encontro está de pé na agenda: para contar
+     encontros, ela é encontro, não falta. */
+  function alteracaoAtiva(ex) {
+    var p = encontroDaExcecao(ex);
+    return !!p && !estaExcluida(p);
+  }
+  function encontrosAlteradosDe(r) {
+    return estado.pontuais.filter(function (p) { return p.origemRecorrenciaId === r.id; });
+  }
+  /* A recorrência tem encontro nesta data (dia da semana, vigência,
+     encerramento e exceções). */
+  function ocorreEm(r, data) {
+    if (!r || !C.dataValida(data) || !Array.isArray(r.dias)) return false;
+    if (r.dias.indexOf(C.weekday(data)) === -1) return false;
+    if (data < r.vigenciaInicio || data > r.vigenciaFim) return false;
+    if (r.encerradaEm && data >= r.encerradaEm) return false;
+    return !excecaoEm(r, data);
+  }
+  /* O encontro como RESERVA, para o formulário abrir preenchido com ele: os
+     dados da recorrência naquela data, lidos pelos leitores do legado. */
+  function encontroComoReserva(o) {
+    var r = porId(estado.recorrencias, o.origemId);
+    if (!r) return null;
+    return {
+      id: r.id, tipo: 'pontual', agrupamentoId: r.agrupamentoId, escopo: r.escopo,
+      data: o.data, inicio: r.inicio, fim: r.fim,
+      disciplinaId: disciplinaIdDe(r), responsavelId: responsavelDe(r),
+      tipoAtividade: nivelDe(r), descricao: descricaoDe(r), cor: r.cor || null,
+      cadeirasPedidas: r.cadeirasPedidas || null,
+      cadeirasAlocadas: Array.isArray(r.cadeirasAlocadas) ? r.cadeirasAlocadas.slice() : r.cadeirasAlocadas,
+      situacao: 'aprovada', excecoes: []
+    };
   }
 
   /* `excedeCapacidade` saiu em 17/09/2026 e não voltou com a quantidade, em
@@ -1144,38 +1245,46 @@
   function gravarOcupacaoNaNuvem(o, opcoes) {
     opcoes = opcoes || {};
     var resumo = resumoDaOcupacao(o);
-    var checar = estado.parametros.bloquearSobreposicao !== false;
-    var integral = ehIntegral(o);
-    var quantidade = quantidadeDe(o);
-    var semCad = escopoSemCadeiras(o.agrupamentoId, o.escopo);
     return N.gravarOcupacao(o.agrupamentoId, o.id, o, function (itens) {
-      /* Ambiente sem cadeira: o escopo não tem cadeira nenhuma, então a
-         conferência por cadeira passaria sempre. Quem decide é o horário —
-         qualquer reserva cruzando nele toma o ambiente. */
-      if (semCad) {
-        if (!checar || !disputas(o.agrupamentoId, resumo, itens).length) return null;
-        return rotuloEscopoCurto(o.agrupamentoId, o.escopo) + ' já está ocupado neste horário. ' +
-          'Se a agenda parecia livre, alguém gravou enquanto você preenchia — reveja o horário.';
-      }
-      if (integral) {
-        if (!checar) return null;
-        var todas = alocar(o.agrupamentoId, resumo, itens, {
-          fixo: true, preferidas: poolDoEscopo(o.agrupamentoId, o.escopo)
-        });
-        return todas.ok ? null
-          : 'Este horário choca com uma ocupação já registrada neste agrupamento, e esta reserva ' +
-            'toma a clínica inteira. Se a agenda parecia livre, alguém gravou enquanto você ' +
-            'preenchia — reveja o horário.';
-      }
-      var res = alocar(o.agrupamentoId, resumo, itens, {
-        checar: checar, quantidade: quantidade,
-        fixo: !!opcoes.fixo, preferidas: o.cadeirasAlocadas
-      });
-      if (!res.ok) return opcoes.mensagem ? opcoes.mensagem(res) : res.mensagem;
-      o.cadeirasAlocadas = res.cadeiras;
-      resumo.cadeiras = res.cadeiras.slice();
-      return null;
+      return validarNaTransacao(o, resumo, itens, opcoes);
     }, resumo, opcoes.agrupamentoAnterior || null);
+  }
+
+  /* A conferência que roda DENTRO da transação, contra os itens do índice
+     relido: devolve null quando pode gravar (e, na reserva por quantidade,
+     já escolheu as cadeiras em `o` e em `resumo`), ou a mensagem do choque.
+     Saiu de `gravarOcupacaoNaNuvem` em 30/11/2026 para a transação de várias
+     ocupações (o encontro alterado) usar a MESMA regra — uma segunda cópia
+     dela divergiria na primeira mudança. */
+  function validarNaTransacao(o, resumo, itens, opcoes) {
+    opcoes = opcoes || {};
+    var checar = estado.parametros.bloquearSobreposicao !== false;
+    /* Ambiente sem cadeira: o escopo não tem cadeira nenhuma, então a
+       conferência por cadeira passaria sempre. Quem decide é o horário —
+       qualquer reserva cruzando nele toma o ambiente. */
+    if (escopoSemCadeiras(o.agrupamentoId, o.escopo)) {
+      if (!checar || !disputas(o.agrupamentoId, resumo, itens).length) return null;
+      return rotuloEscopoCurto(o.agrupamentoId, o.escopo) + ' já está ocupado neste horário. ' +
+        'Se a agenda parecia livre, alguém gravou enquanto você preenchia — reveja o horário.';
+    }
+    if (ehIntegral(o)) {
+      if (!checar) return null;
+      var todas = alocar(o.agrupamentoId, resumo, itens, {
+        fixo: true, preferidas: poolDoEscopo(o.agrupamentoId, o.escopo)
+      });
+      return todas.ok ? null
+        : 'Este horário choca com uma ocupação já registrada neste agrupamento, e esta reserva ' +
+          'toma a clínica inteira. Se a agenda parecia livre, alguém gravou enquanto você ' +
+          'preenchia — reveja o horário.';
+    }
+    var res = alocar(o.agrupamentoId, resumo, itens, {
+      checar: checar, quantidade: quantidadeDe(o),
+      fixo: !!opcoes.fixo, preferidas: o.cadeirasAlocadas
+    });
+    if (!res.ok) return opcoes.mensagem ? opcoes.mensagem(res) : res.mensagem;
+    o.cadeirasAlocadas = res.cadeiras;
+    resumo.cadeiras = res.cadeiras.slice();
+    return null;
   }
 
   /* A mesma escolha, feita no cache, para a tela já mostrar as cadeiras no
@@ -1448,6 +1557,23 @@
      turma (na descrição) resolvidos pelo legado, e o que se grava passa a
      ser a forma nova. Exceções, encerramento, situação e os nomes anotados
      nas cadeiras não mudam. */
+  /* As cadeiras que a reserva já tinha vêm primeiro, completadas pelas
+     menores livres; `alocar` confere e, se alguma foi tomada no novo
+     horário, escolhe de novo da menor para a maior. É a escolha do cache —
+     a transação confere de novo contra o índice. */
+  function escolherComPreferencia(o, tinha, qtd) {
+    var opc = { checar: estado.parametros.bloquearSobreposicao !== false, quantidade: qtd };
+    var itens = itensLocais(o.agrupamentoId, o.id), resumo = resumoDaOcupacao(o);
+    var base = alocar(o.agrupamentoId, resumo, itens, opc);
+    var pref = (tinha || []).slice(0, qtd);
+    (base.ok ? base.cadeiras : []).forEach(function (n) {
+      if (pref.length < qtd && pref.indexOf(n) === -1) pref.push(n);
+    });
+    opc.preferidas = pref;
+    var res = alocar(o.agrupamentoId, resumo, itens, opc);
+    return res.ok ? res.cadeiras : poolDoEscopo(o.agrupamentoId, o.escopo).slice(0, qtd);
+  }
+
   var CAMPOS_EDITAVEIS = ['agrupamentoId', 'escopo', 'disciplinaId', 'responsavelId', 'tipoAtividade',
     'descricao', 'inicio', 'fim', 'data', 'dias', 'vigenciaInicio', 'vigenciaFim',
     'cadeirasPedidas', 'cadeirasAlocadas', 'turmaId', 'editadoPor', 'editadoEm', 'cor'];
@@ -1495,21 +1621,9 @@
          ANTIGA, e pedir 10 numa reserva de 8 continuava alocando 8. */
       o.cadeirasAlocadas = null;
       if (!pedido) {
-        /* As que ela já tinha vêm primeiro, completadas pelas menores
-           livres; `alocar` confere e, se alguma foi tomada no novo
-           horário, escolhe de novo da menor para a maior. */
         var mesmoLugar = agAntes === o.agrupamentoId && escAntes === o.escopo;
-        var tinha = mesmoLugar && Array.isArray(antes.cadeirasAlocadas) ? antes.cadeirasAlocadas.slice() : [];
-        var opc = { checar: estado.parametros.bloquearSobreposicao !== false, quantidade: qtd };
-        var itens = itensLocais(o.agrupamentoId, o.id), resumo = resumoDaOcupacao(o);
-        var base = alocar(o.agrupamentoId, resumo, itens, opc);
-        var pref = tinha.slice(0, qtd);
-        (base.ok ? base.cadeiras : []).forEach(function (n) {
-          if (pref.length < qtd && pref.indexOf(n) === -1) pref.push(n);
-        });
-        opc.preferidas = pref;
-        var res = alocar(o.agrupamentoId, resumo, itens, opc);
-        o.cadeirasAlocadas = res.ok ? res.cadeiras : poolDoEscopo(o.agrupamentoId, o.escopo).slice(0, qtd);
+        o.cadeirasAlocadas = escolherComPreferencia(o,
+          mesmoLugar && Array.isArray(antes.cadeirasAlocadas) ? antes.cadeirasAlocadas : [], qtd);
       }
     }
     commit();
@@ -1549,6 +1663,7 @@
     } else {
       var p = porId(estado.pontuais, o.origemId);
       if (!p) return;
+      if (p.origemRecorrenciaId && cancelarEncontroAlterado(p, motivo)) { limparAtribuicoes(o.chave); return; }
       estado.pontuais = estado.pontuais.filter(function (x) { return x.id !== o.origemId; });
       commit();
       persistir(avisando({ evento: 'cancelada', id: p.id, antes: true, de: [responsavelDe(p)] }, function () {
@@ -1560,16 +1675,85 @@
     limparAtribuicoes(o.chave);
   }
 
+  /* Encerrar leva para a lixeira, na mesma transação, os encontros
+     alterados das datas a partir do encerramento: a recorrência não tem
+     mais encontro ali, e o encontro alterado era um deles. Ficam
+     recuperáveis um a um na aba Excluídas. Sem encontro alterado, o caminho
+     é o de sempre. */
   function encerrarRecorrencia(id, data) {
     var r = porId(estado.recorrencias, id);
     if (!r) return;
     var antes = r.encerradaEm;
     r.encerradaEm = data || C.hojeISO();
+    var filhos = encontrosAlteradosDe(r).filter(function (p) {
+      return !estaExcluida(p) && p.dataOriginal >= r.encerradaEm;
+    });
+    var marca = {
+      excluidaEm: C.carimbo(), excluidaPor: euId(),
+      motivoExclusao: 'Recorrência encerrada a partir de ' + C.fmtDiaAno(r.encerradaEm)
+    };
+    var desfazerFilhos = marcarExclusao(filhos, marca);
     commit();
     persistir(avisando({ evento: 'encerrada', id: id, de: [responsavelDe(r)] }, function () {
-      return N.gravar('ocupacoes', id, { encerradaEm: r.encerradaEm })
-        .then(function () { return N.atualizarIndice(r.agrupamentoId, id, resumoDaOcupacao(r)); });
-    }), function () { r.encerradaEm = antes; });
+      if (!filhos.length) {
+        return N.gravar('ocupacoes', id, { encerradaEm: r.encerradaEm })
+          .then(function () { return N.atualizarIndice(r.agrupamentoId, id, resumoDaOcupacao(r)); });
+      }
+      return N.transacaoOcupacoes({
+        indices: [r.agrupamentoId].concat(filhos.map(function (p) { return p.agrupamentoId; })),
+        ocupacoes: [r.id].concat(filhos.map(function (p) { return p.id; }))
+      }, function (lido) {
+        var doc = lido.ocupacoes[r.id];
+        if (!doc) return 'A recorrência não existe mais.';
+        var plano = planoDeExclusao(lido, filhos, marca, [r.id]);
+        plano.gravar[r.id] = { encerradaEm: r.encerradaEm };
+        if (!estaExcluida(doc)) {
+          plano.indices[r.agrupamentoId] = plano.indices[r.agrupamentoId]
+            .concat([resumoDaOcupacao(juntarCampos(doc, { encerradaEm: r.encerradaEm }))]);
+        }
+        return plano;
+      });
+    }), function () { r.encerradaEm = antes; desfazerFilhos(); });
+  }
+
+  /* Campos de `extra` por cima de uma cópia rasa de `o`. */
+  function juntarCampos(o, extra) {
+    var c = {};
+    Object.keys(o || {}).forEach(function (k) { c[k] = o[k]; });
+    Object.keys(extra || {}).forEach(function (k) { c[k] = extra[k]; });
+    return c;
+  }
+  /* Marca de exclusão nos encontros alterados, no cache; devolve quem desfaz. */
+  function marcarExclusao(lista, marca) {
+    var antes = lista.map(function (p) {
+      return { p: p, excluidaEm: p.excluidaEm, excluidaPor: p.excluidaPor, motivoExclusao: p.motivoExclusao };
+    });
+    lista.forEach(function (p) {
+      p.excluidaEm = marca.excluidaEm; p.excluidaPor = marca.excluidaPor; p.motivoExclusao = marca.motivoExclusao;
+    });
+    return function () {
+      antes.forEach(function (a) {
+        a.p.excluidaEm = a.excluidaEm; a.p.excluidaPor = a.excluidaPor; a.p.motivoExclusao = a.motivoExclusao;
+      });
+    };
+  }
+  /* O plano da transação que tira do índice os `ids` e os encontros
+     alterados, e marca os encontros como excluídos. Só marca o encontro que
+     o banco ainda tem: `set` com merge num documento que sumiu criaria um
+     órfão só com a marca. */
+  function planoDeExclusao(lido, filhos, marca, ids) {
+    var fora = {};
+    (ids || []).forEach(function (id) { fora[id] = true; });
+    filhos.forEach(function (p) { fora[p.id] = true; });
+    var indices = {};
+    Object.keys(lido.indices).forEach(function (ag) {
+      indices[ag] = lido.indices[ag].filter(function (i) { return !fora[i.id]; });
+    });
+    var gravar = {};
+    filhos.forEach(function (p) {
+      if (lido.ocupacoes[p.id]) gravar[p.id] = marca;
+    });
+    return { gravar: gravar, indices: indices };
   }
 
   /* Substituiu o antigo `excluirRecorrencia`, que apagava o documento de vez
@@ -1577,6 +1761,11 @@
      e a saída do índice são as mesmas nos dois casos.
      Nem as cadeiras alocadas nem os nomes registrados nelas são limpos — é
      isso que faz a recuperação devolver a reserva como ela era. */
+  /* Recorrência com encontro alterado: os encontros alterados vão JUNTO,
+     na mesma transação e com a MESMA marca de exclusão — é por ela que a
+     recuperação sabe quais trazer de volta, e que a lixeira não os lista à
+     parte. Excluir a recorrência e deixar o encontro alterado na agenda
+     deixaria uma aula de semestre "excluída" acontecendo numa segunda. */
   function excluirReserva(id, motivo) {
     var o = porId(estado.recorrencias, id) || porId(estado.pontuais, id);
     if (!o) return global.Promise.resolve({ ok: false, mensagem: 'Reserva não encontrada.' });
@@ -1587,13 +1776,25 @@
     o.excluidaEm = C.carimbo();
     o.excluidaPor = euId();
     o.motivoExclusao = String(motivo || '').trim();
+    var marca = { excluidaEm: o.excluidaEm, excluidaPor: o.excluidaPor, motivoExclusao: o.motivoExclusao };
+    var filhos = o.tipo === 'recorrente'
+      ? encontrosAlteradosDe(o).filter(function (p) { return !estaExcluida(p); }) : [];
+    var desfazerFilhos = marcarExclusao(filhos, marca);
     commit();
     return persistir(avisando({ evento: 'excluida', id: o.id, de: [responsavelDe(o)] }, function () {
-      return N.desindexarOcupacao(o.agrupamentoId, o.id, {
-        excluidaEm: o.excluidaEm, excluidaPor: o.excluidaPor, motivoExclusao: o.motivoExclusao
+      if (!filhos.length) return N.desindexarOcupacao(o.agrupamentoId, o.id, marca);
+      return N.transacaoOcupacoes({
+        indices: [o.agrupamentoId].concat(filhos.map(function (p) { return p.agrupamentoId; })),
+        ocupacoes: [o.id].concat(filhos.map(function (p) { return p.id; }))
+      }, function (lido) {
+        if (!lido.ocupacoes[o.id]) return 'A recorrência não existe mais.';
+        var plano = planoDeExclusao(lido, filhos, marca, [o.id]);
+        plano.gravar[o.id] = marca;
+        return plano;
       });
     }), function () {
       Object.keys(antes).forEach(function (k) { o[k] = antes[k]; });
+      desfazerFilhos();
     });
   }
 
@@ -1605,10 +1806,19 @@
      pelas costas da validação. `valor.realocada` avisa quem chamou que as
      cadeiras mudaram.
      Pedido que ainda não foi aprovado volta sem indexar, como nasceu. */
-  function recuperarReserva(id) {
+  /* Recorrência que foi para a lixeira com encontros alterados: eles voltam
+     DEPOIS dela, um por vez e cada um pela própria transação — o mesmo
+     caminho de qualquer reserva recuperada, sem e-mail à parte (o aviso da
+     recorrência já diz que ela voltou). O que não couber fica na lixeira, e
+     `valor.encontros` diz quantos voltaram e quais ficaram. */
+  function recuperarReserva(id) { return recuperar(id, true); }
+  function recuperar(id, avisar) {
     var o = porId(estado.recorrencias, id) || porId(estado.pontuais, id);
     if (!o) return global.Promise.resolve({ ok: false, mensagem: 'Reserva não encontrada.' });
     if (!estaExcluida(o)) return global.Promise.resolve({ ok: false, mensagem: 'Reserva não está excluída.' });
+    var filhos = o.tipo === 'recorrente' ? encontrosAlteradosDe(o).filter(function (p) {
+      return estaExcluida(p) && p.excluidaEm === o.excluidaEm;
+    }) : [];
     var antes = {
       excluidaEm: o.excluidaEm, excluidaPor: o.excluidaPor, motivoExclusao: o.motivoExclusao,
       cadeirasAlocadas: o.cadeirasAlocadas
@@ -1620,10 +1830,9 @@
     var indexavel = !(o.tipo === 'pontual' && situacaoDe(o) !== 'aprovada');
     if (indexavel && !ehIntegral(o)) o.cadeirasAlocadas = alocarLocal(o);
     commit();
+    function gravacao() { return indexavel ? gravarOcupacaoNaNuvem(o) : N.gravar('ocupacoes', o.id, o); }
     return persistir(
-      avisando({ evento: 'recuperada', id: o.id, antes: true, de: [responsavelDe(o)] }, function () {
-        return indexavel ? gravarOcupacaoNaNuvem(o) : N.gravar('ocupacoes', o.id, o);
-      }),
+      avisar ? avisando({ evento: 'recuperada', id: o.id, antes: true, de: [responsavelDe(o)] }, gravacao) : gravacao(),
       function () {
         Object.keys(antes).forEach(function (k) {
           if (antes[k] === undefined) delete o[k]; else o[k] = antes[k];
@@ -1631,7 +1840,18 @@
       }
     ).then(function (r) {
       if (r.ok) r.realocada = textoCadeiras(cadeirasDe(o)) !== tinha;
-      return r;
+      if (!r.ok || !filhos.length) return r;
+      var voltaram = 0, ficaram = [];
+      return filhos.reduce(function (cadeia, p) {
+        return cadeia.then(function () {
+          return recuperar(p.id, false).then(function (rp) {
+            if (rp.ok) voltaram++; else ficaram.push(p);
+          });
+        });
+      }, global.Promise.resolve()).then(function () {
+        r.encontros = { voltaram: voltaram, ficaram: ficaram };
+        return r;
+      });
     });
   }
 
@@ -1643,6 +1863,10 @@
   function restaurarExcecao(regraId, data) {
     var r = porId(estado.recorrencias, regraId);
     if (!r) return global.Promise.resolve({ ok: false });
+    /* Data ALTERADA não se restaura tirando só a exceção: a pontual do
+       encontro ficaria, e o encontro apareceria duas vezes. */
+    var ex = excecaoEm(r, data);
+    if (ex && ex.alteradaPara) return desfazerAlteracao(regraId, data);
     var antes = r.excecoes.slice();
     r.excecoes = r.excecoes.filter(function (e) { return e.data !== data; });
     commit();
@@ -1658,6 +1882,203 @@
         }
       });
     }), function () { r.excecoes = antes; });
+  }
+
+  /* ── Editar UM encontro da recorrência (30/11/2026) ───────────────────
+     Pedido da coordenação: "editar apenas um dia de uma recorrência" — a
+     aula de segunda que começa mais cedo, sem cancelar e lançar pontual à
+     mão. Ver o comentário de `excecaoEm` para o desenho.
+
+     `dados` é o que o formulário de edição manda (lugar, horário, data,
+     quantidade, disciplina, professor, tipo, descrição, cor). As cadeiras
+     que a recorrência tem entram como preferência, como em `editarReserva`,
+     e a transação confere contra o índice relido — com a recorrência JÁ com
+     a exceção naquela data, senão o encontro novo disputaria cadeira com o
+     próprio encontro que ele substitui. Faltando cadeira, nada é gravado:
+     nem a exceção, nem a pontual. */
+  function editarEncontro(regraId, data, dados) {
+    if (!pode('agenda.editar')) {
+      return global.Promise.resolve({ ok: false, mensagem: 'Somente a coordenação edita encontros.' });
+    }
+    var r = porId(estado.recorrencias, regraId);
+    if (!r || estaExcluida(r)) return global.Promise.resolve({ ok: false, mensagem: 'Recorrência não encontrada.' });
+    if (!ocorreEm(r, data)) {
+      return global.Promise.resolve({ ok: false,
+        mensagem: 'A recorrência não tem encontro em ' + C.fmtDiaAno(data) + ': ele já foi cancelado ou alterado.' });
+    }
+    var agora = C.carimbo();
+    var p = {
+      id: N.novoId('ocupacoes'), tipo: 'pontual',
+      agrupamentoId: dados.agrupamentoId, escopo: dados.escopo || 'a',
+      data: C.dataValida(dados.data) ? dados.data : data, inicio: dados.inicio, fim: dados.fim,
+      tipoAtividade: dados.tipoAtividade === 'pos' ? 'pos' : 'graduacao',
+      descricao: String(dados.descricao || '').trim(),
+      cor: corValida(dados.cor),
+      disciplinaId: dados.disciplinaId || null,
+      responsavelId: dados.responsavelId || responsavelDe(r) || euId(),
+      cadeirasPedidas: null, cadeirasAlocadas: null,
+      excecoes: [], situacao: 'aprovada',
+      origemRecorrenciaId: r.id, dataOriginal: data,
+      criadoPor: euId(), criadoEm: agora
+    };
+    var excecao = {
+      data: data, motivo: 'Encontro alterado', registradoPor: euId(), registradoEm: agora, alteradaPara: p.id
+    };
+    /* A exceção entra no cache ANTES da escolha das cadeiras: é ela que solta
+       as cadeiras da recorrência naquela data. */
+    r.excecoes.push(excecao);
+    if (!escopoSemCadeiras(p.agrupamentoId, p.escopo)) {
+      var qtd = quantidadeValida(dados);
+      p.cadeirasPedidas = qtd;
+      var mesmoLugar = r.agrupamentoId === p.agrupamentoId && r.escopo === p.escopo;
+      p.cadeirasAlocadas = escolherComPreferencia(p,
+        mesmoLugar && Array.isArray(r.cadeirasAlocadas) ? r.cadeirasAlocadas : [], qtd);
+    }
+    estado.pontuais.push(p);
+    commit();
+
+    var agR = r.agrupamentoId, agP = p.agrupamentoId;
+    return persistir(avisando({
+      evento: 'encontro', id: p.id, de: [responsavelDe(r), p.responsavelId]
+    }, function () {
+      return N.transacaoOcupacoes({ indices: [agR, agP], ocupacoes: [r.id] }, function (lido) {
+        var doc = lido.ocupacoes[r.id];
+        if (!doc || estaExcluida(doc)) {
+          return 'A recorrência saiu da agenda enquanto você editava o encontro. Nada foi gravado.';
+        }
+        if (!ocorreEm(doc, data)) {
+          return 'O encontro de ' + C.fmtDia(data) + ' foi cancelado ou alterado por outra pessoa enquanto ' +
+            'você editava. Nada foi gravado.';
+        }
+        var exc = (doc.excecoes || []).concat([excecao]);
+        var resumoR = resumoDaOcupacao(juntarCampos(doc, { excecoes: exc }));
+        var itensR = lido.indices[agR].filter(function (i) { return i.id !== r.id && i.id !== p.id; })
+          .concat([resumoR]);
+        var itensP = agP === agR ? itensR : lido.indices[agP].filter(function (i) { return i.id !== p.id; });
+        var resumoP = resumoDaOcupacao(p);
+        var choque = validarNaTransacao(p, resumoP, itensP);
+        if (choque) return 'O encontro não foi alterado. ' + choque;
+        var indices = {};
+        indices[agR] = itensR;
+        indices[agP] = itensP.concat([resumoP]);
+        var gravar = {};
+        gravar[r.id] = { excecoes: exc };
+        gravar[p.id] = p;
+        return { gravar: gravar, indices: indices };
+      });
+    }), function () {
+      r.excecoes = r.excecoes.filter(function (x) { return x !== excecao; });
+      estado.pontuais = estado.pontuais.filter(function (x) { return x.id !== p.id; });
+    }).then(function (res) {
+      if (res.ok) res.encontro = p;
+      return res;
+    });
+  }
+
+  /* Desfazer: o encontro volta ao horário da recorrência. A pontual sai e a
+     exceção sai, juntas; a recorrência é reconferida com as cadeiras que já
+     tem (`fixo`), porque naquela data alguém pode ter reservado as mesmas
+     depois da alteração — e aí nada muda e a mensagem diz por quê. Vale
+     também quando a pontual já não existe ou está na lixeira. */
+  function desfazerAlteracao(regraId, data) {
+    if (!pode('agenda.editar')) {
+      return global.Promise.resolve({ ok: false, mensagem: 'Somente a coordenação desfaz a alteração de um encontro.' });
+    }
+    var r = porId(estado.recorrencias, regraId);
+    var ex = excecaoEm(r, data);
+    if (!r || !ex || !ex.alteradaPara) return global.Promise.resolve({ ok: false, mensagem: 'Este encontro não está alterado.' });
+    var pid = ex.alteradaPara;
+    var p = porId(estado.pontuais, pid);
+    var agR = r.agrupamentoId, agP = p ? p.agrupamentoId : null;
+    var antesExc = r.excecoes.slice();
+    r.excecoes = r.excecoes.filter(function (x) { return x !== ex; });
+    if (p) estado.pontuais = estado.pontuais.filter(function (x) { return x !== p; });
+    commit();
+    var recarregue = 'O encontro de ' + C.fmtDia(data) + ' mudou enquanto você desfazia — recarregue a página e confira.';
+    return persistir(avisando({
+      evento: 'restaurada', id: r.id, data: data, de: [responsavelDe(r), p ? responsavelDe(p) : null]
+    }, function () {
+      return N.transacaoOcupacoes({ indices: [agR, agP], ocupacoes: [r.id, pid] }, function (lido) {
+        var doc = lido.ocupacoes[r.id];
+        if (!doc || estaExcluida(doc)) return 'A recorrência não está mais na agenda.';
+        var exServ = excecaoEm(doc, data);
+        if (!exServ || exServ.alteradaPara !== pid) return recarregue;
+        var pDoc = lido.ocupacoes[pid];
+        if (pDoc && pDoc.agrupamentoId !== agP) return recarregue;
+        var exc = (doc.excecoes || []).filter(function (x) { return !(x && x.data === data); });
+        var regra = juntarCampos(doc, { excecoes: exc });
+        var resumoR = resumoDaOcupacao(regra);
+        var itensR = lido.indices[agR].filter(function (i) { return i.id !== r.id && i.id !== pid; });
+        var choque = validarNaTransacao(regra, resumoR, itensR, {
+          fixo: true,
+          mensagem: function (res) {
+            return 'O encontro de ' + C.fmtDia(data) + ' não pode voltar ao horário da recorrência: depois da ' +
+              'alteração, ' + (res.presas && res.presas.length
+                ? (res.presas.length === 1 ? 'a cadeira ' + res.presas[0] + ' foi reservada'
+                  : 'as cadeiras ' + C.faixasNumeros(res.presas) + ' foram reservadas')
+                : 'as cadeiras dela foram reservadas') + ' por outra ocupação nesse horário. Ele continua alterado.';
+          }
+        });
+        if (choque) {
+          return choque.indexOf('O encontro de') === 0 ? choque
+            : 'O encontro de ' + C.fmtDia(data) + ' não pode voltar ao horário da recorrência. ' + choque;
+        }
+        var indices = {};
+        indices[agR] = itensR.concat([resumoR]);
+        if (agP && agP !== agR) indices[agP] = lido.indices[agP].filter(function (i) { return i.id !== pid; });
+        var gravar = {};
+        gravar[r.id] = { excecoes: exc };
+        return { gravar: gravar, apagar: pDoc ? [pid] : [], indices: indices };
+      });
+    }), function () {
+      r.excecoes = antesExc;
+      if (p && estado.pontuais.indexOf(p) === -1) estado.pontuais.push(p);
+    }).then(function (res) {
+      if (res.ok) limparAtribuicoes('p:' + pid);
+      return res;
+    });
+  }
+
+  /* Cancelar o encontro alterado: a pontual sai e a exceção da recorrência
+     deixa de ser "alterado" e vira um cancelamento comum, com o motivo —
+     as duas coisas juntas. Devolve false quando o vínculo já não existe
+     (exceção sumida ou apontando para outra pontual): aí quem chamou
+     cancela como uma pontual qualquer. */
+  function cancelarEncontroAlterado(p, motivo) {
+    var r = porId(estado.recorrencias, p.origemRecorrenciaId);
+    var data = p.dataOriginal;
+    var ex = r ? excecaoEm(r, data) : null;
+    if (!ex || ex.alteradaPara !== p.id) return false;
+    var novo = {
+      data: data, motivo: String(motivo || '').trim() || 'Sem motivo informado',
+      registradoPor: euId(), registradoEm: C.carimbo()
+    };
+    var antesExc = r.excecoes.slice();
+    r.excecoes = r.excecoes.map(function (x) { return x === ex ? novo : x; });
+    estado.pontuais = estado.pontuais.filter(function (x) { return x !== p; });
+    commit();
+    persistir(avisando({
+      evento: 'cancelada', id: r.id, data: data, de: [responsavelDe(r), responsavelDe(p)]
+    }, function () {
+      return N.transacaoOcupacoes({ indices: [p.agrupamentoId], ocupacoes: [r.id, p.id] }, function (lido) {
+        var doc = lido.ocupacoes[r.id];
+        var gravar = {};
+        if (doc) {
+          gravar[r.id] = {
+            excecoes: (doc.excecoes || []).map(function (x) {
+              return x && x.data === data && x.alteradaPara === p.id ? novo : x;
+            })
+          };
+        }
+        var indices = {};
+        indices[p.agrupamentoId] = lido.indices[p.agrupamentoId].filter(function (i) { return i.id !== p.id; });
+        return { gravar: gravar, apagar: lido.ocupacoes[p.id] ? [p.id] : [], indices: indices };
+      });
+    }), function () {
+      r.excecoes = antesExc;
+      if (estado.pontuais.indexOf(p) === -1) estado.pontuais.push(p);
+    });
+    return true;
   }
 
   /* ── Mutações: nome na cadeira ────────────────────────────────────────
@@ -2435,6 +2856,10 @@
     retirarPedido: retirarPedido,
     cancelarOcorrencia: cancelarOcorrencia, encerrarRecorrencia: encerrarRecorrencia,
     restaurarExcecao: restaurarExcecao,
+    editarEncontro: editarEncontro, desfazerAlteracao: desfazerAlteracao,
+    encontroComoReserva: encontroComoReserva, excecaoEm: excecaoEm, ocorreEm: ocorreEm,
+    encontroDaExcecao: encontroDaExcecao, alteracaoAtiva: alteracaoAtiva,
+    encontrosAlteradosDe: encontrosAlteradosDe,
     estaExcluida: estaExcluida, rotuloReserva: rotuloReserva, reservaPorId: reservaPorId,
     recorrenciasAtivas: recorrenciasAtivas, pontuaisAtivas: pontuaisAtivas,
     reservasExcluidas: reservasExcluidas,

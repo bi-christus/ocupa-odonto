@@ -353,7 +353,8 @@ test('formato do pedido: evento, id, data, quantidade, tipo e tamanho', async ()
   const b = banca();
   const um = (x) => b.chamar({ acao: 'avisar', itens: [Object.assign({ evento: 'aprovada', id: 'p1' }, x)] });
   for (const x of [{ evento: 'inventado' }, { evento: 'constructor' }, { id: '../config/sistema' }, { id: 'a/b' }, { id: '' }, { id: 7 },
-    { data: '2026-12-01' }, { evento: 'restaurada' }, { evento: 'restaurada', data: '01/12/2026' }, { evento: 'cancelada', data: { a: 1 } }, { bilhete: 1 }]) {
+    { data: '2026-12-01' }, { evento: 'restaurada' }, { evento: 'restaurada', data: '01/12/2026' }, { evento: 'cancelada', data: { a: 1 } }, { bilhete: 1 },
+    { evento: 'encontro', data: '2026-12-07' }]) {
     assert.strictEqual((await um(x)).status, 400, JSON.stringify(x));
   }
   for (const c of [{ acao: 'avisar', itens: [] }, { acao: 'avisar' }, { acao: 'avisar', itens: {} }, { acao: 'outra' }, [], 'null', '{quebrado', '"texto"',
@@ -403,7 +404,7 @@ test('criada, aprovada, recusada, excluída, encerrada, cancelada e restaurada: 
     ['excluida', recorrente({ excluidaEm: '2026-11-25 10:00', excluidaPor: 'coord@teste.br', motivoExclusao: 'Duplicada' }), {}, 'Reserva excluída', /Motivo: Duplicada/],
     ['encerrada', recorrente({ encerradaEm: '2026-11-30' }), {}, 'Recorrência encerrada', /Encerrada a partir de: segunda-feira, 30\/11\/2026/],
     ['cancelada', recorrente({ excecoes: [{ data: '2026-12-07', motivo: 'Feriado', registradoPor: 'coord@teste.br' }] }), { data: '2026-12-07' }, 'Encontro cancelado', /Motivo: Feriado[\s\S]*Encontro: segunda-feira, 07\/12\/2026/],
-    ['restaurada', recorrente({}), { data: '2026-12-07' }, 'Encontro restaurado', /segunda-feira, 07\/12\/2026, que estava cancelado, voltou a valer/]
+    ['restaurada', recorrente({}), { data: '2026-12-07' }, 'Encontro restaurado', /segunda-feira, 07\/12\/2026 voltou a valer como na recorrência/]
   ];
   for (const [evento, dados, extra, titulo, trecho] of casos) {
     const b = banca();
@@ -469,6 +470,78 @@ test('editada: de → para, e troca de professor avisa os dois', async () => {
   await b4.avisar({ evento: 'editada', id: 'p1', bilhete: bil4 });
   assert.ok(b4.caixa[0].assunto.startsWith('Ocupa · Pedido alterado · '));
   assert.match(b4.caixa[0].texto, /continua aguardando aprovação/);
+});
+
+/* Encontro alterado (30/11/2026): a pontual nova aponta para a recorrência e
+   para a data, e a exceção da recorrência naquela data aponta de volta. */
+function alterado(regraId, data, x) {
+  return pontual(Object.assign({ origemRecorrenciaId: regraId, dataOriginal: data, data: data }, x));
+}
+function comExcecao(data, pontualId, quem) {
+  return recorrente({ excecoes: [{ data: data, motivo: 'Encontro alterado', registradoPor: quem || 'coord@teste.br', alteradaPara: pontualId }] });
+}
+
+test('encontro: só uma data da recorrência, de → para lido da própria recorrência', async () => {
+  const b = banca();
+  b.por('r1', comExcecao('2026-12-07', 'e1'), 60000);
+  b.por('e1', alterado('r1', '2026-12-07', { escopo: 'b', cadeirasPedidas: 8, cadeirasAlocadas: faixa(15, 22), descricao: 'T2' }));
+  let r = await b.avisar({ evento: 'encontro', id: 'e1' });
+  assert.deepStrictEqual(r.corpo.enviados, ['Filipe Professor'], JSON.stringify(r.corpo));
+  assert.ok(b.lidos.includes('ocupacoes/r1'), 'a recorrência de origem é lida do banco');
+  const m = b.caixa[0];
+  assert.strictEqual(m.para, 'prof@teste.br');
+  assert.ok(m.assunto.startsWith('Ocupa · Encontro alterado · Clínica Integrada I, 07/12 07:40–11:20'), m.assunto);
+  assert.match(m.texto, /alterou só o encontro de segunda-feira, 07\/12\/2026\. Os demais encontros da recorrência continuam como estão/);
+  assert.ok(m.texto.includes('Horário: de "13:40 às 17:20" para "07:40 às 11:20"'), m.texto);
+  for (const nada of ['Clínica: de', 'Data: de', 'Cadeiras: de', 'Disciplina: de']) assert.ok(!m.texto.includes(nada), nada);
+  for (const l of ['Data: segunda-feira, 07/12/2026', 'Clínica: Clínica 2', 'Alterado por: Andréa Coordenação (coordenação)']) {
+    assert.ok(m.texto.includes(l), l);
+  }
+  assert.match(m.html, /Encontro alterado[\s\S]*line-through[^>]*>13:40 às 17:20/);
+
+  /* Outro dia, outra clínica e outro professor: os dois professores sabem. */
+  const b2 = banca();
+  b2.por('r1', comExcecao('2026-12-07', 'e1'), 60000);
+  b2.por('e1', alterado('r1', '2026-12-07', { data: '2026-12-08', responsavelId: 'outra@teste.br' }));
+  r = await b2.avisar({ evento: 'encontro', id: 'e1' });
+  assert.deepStrictEqual(r.corpo.enviados.sort(), ['Filipe Professor', 'Marina Professora']);
+  const velho = b2.caixa.find((x) => x.para === 'prof@teste.br'), novo = b2.caixa.find((x) => x.para === 'outra@teste.br');
+  assert.match(velho.texto, /alterou o encontro de segunda-feira, 07\/12\/2026, que passou a ter outra pessoa como professor coordenador/);
+  for (const l of ['Data: de "segunda-feira, 07/12/2026" para "terça-feira, 08/12/2026"', 'Clínica: de "Clínica 2" para "Clínica 1"',
+    'Cadeiras: de "8 cadeiras: 15–22" para "6 cadeiras: 1–6"', 'Professor coordenador: de "Filipe Professor" para "Marina Professora"']) {
+    assert.ok(novo.texto.includes(l), l + '\n' + novo.texto);
+  }
+});
+
+test('encontro: o banco precisa confirmar as duas pontas, e só a coordenação avisa', async () => {
+  const b = banca();
+  b.por('r1', comExcecao('2026-12-07', 'outro'), 60000);
+  b.por('r2', comExcecao('2026-12-07', 'e6', 'outra@teste.br'), 60000);
+  b.por('r3', Object.assign(comExcecao('2026-12-07', 'e7'), { excluidaEm: '2026-11-30 10:00', excluidaPor: 'coord@teste.br' }), 60000);
+  b.por('e1', alterado('r1', '2026-12-07'));                        // a exceção aponta para outra pontual
+  b.por('e2', alterado('r1', '2026-12-09'));                        // sem exceção nessa data
+  b.por('e3', pontual({}));                                         // não é encontro alterado
+  b.por('e4', alterado('nao-existe', '2026-12-07'));                // recorrência sumiu
+  b.por('e5', alterado('r1', '2026-12-07'), 20 * 60000);            // gravação antiga
+  b.por('e6', alterado('r2', '2026-12-07'));                        // exceção registrada por outra pessoa
+  b.por('e7', alterado('r3', '2026-12-07'));                        // recorrência excluída
+  b.por('e8', alterado('r1', '2026-12-07', { situacao: 'pendente' }));
+  const ids = ['e1', 'e2', 'e3', 'e4', 'e5', 'e6', 'e7', 'e8'];
+  let r = await b.avisar(ids.map((id) => ({ evento: 'encontro', id: id })));
+  assert.deepStrictEqual(motivos(r), ids.map(() => 'nao_confere'));
+  assert.strictEqual(b.caixa.length, 0);
+
+  const b2 = banca();
+  b2.por('r1', comExcecao('2026-12-07', 'e1'), 60000);
+  b2.por('e1', alterado('r1', '2026-12-07', { criadoPor: 'prof@teste.br' }));
+  r = await b2.avisar({ evento: 'encontro', id: 'e1' }, 'prof@teste.br');
+  assert.deepStrictEqual(motivos(r), ['sem_permissao']);
+  r = await b2.avisar({ evento: 'encontro', id: 'e1' }, 'tec@teste.br');
+  assert.deepStrictEqual(motivos(r), ['sem_permissao']);
+  /* Criada por outra pessoa da coordenação: não foi quem chama. */
+  r = await b2.avisar({ evento: 'encontro', id: 'e1' });
+  assert.deepStrictEqual(motivos(r), ['nao_confere']);
+  assert.strictEqual(b2.caixa.length, 0);
 });
 
 test('cadeiras: coordenação ou professor vinculado avisa o responsável; o próprio não recebe', async () => {
