@@ -307,6 +307,81 @@
     });
   }
 
+  /* ── Backup e virada de semestre (10/12/2026) ─────────────────────────
+     O SDK web não lista as coleções do banco, então a lista é escrita aqui.
+     Ela é TUDO o que o sistema grava ou já gravou: as nove do boot, mais
+     `config`, `matriculas` (legado, fora da leitura desde 05/10/2026) e
+     `indices`. Coleção nova no sistema entra aqui também, senão fica fora
+     do backup sem ninguém perceber. */
+  var COLECOES_BACKUP = [
+    'config', 'autorizados', 'agrupamentos', 'clinicas', 'disciplinas',
+    'turmas', 'alunos', 'matriculas', 'ocupacoes', 'manutencoes',
+    'atribuicoes', 'indices'
+  ];
+
+  /* Valor do Firestore -> JSON, sem perda. Os tipos que o JSON não tem viram
+     um objeto marcado com `__tipo`, de onde se reconstrói o valor original
+     (Timestamp guarda segundos e nanos; o `iso` é só para leitura). */
+  function serializar(v) {
+    if (v === undefined || v === null) return null;
+    var fs = global.firebase && global.firebase.firestore;
+    if (fs) {
+      if (fs.Timestamp && v instanceof fs.Timestamp) {
+        return { __tipo: 'timestamp', segundos: v.seconds, nanos: v.nanoseconds, iso: v.toDate().toISOString() };
+      }
+      if (fs.GeoPoint && v instanceof fs.GeoPoint) return { __tipo: 'geopoint', lat: v.latitude, lng: v.longitude };
+      if (fs.DocumentReference && v instanceof fs.DocumentReference) return { __tipo: 'referencia', caminho: v.path };
+      if (fs.Blob && v instanceof fs.Blob) return { __tipo: 'bytes', base64: v.toBase64() };
+    }
+    if (Array.isArray(v)) return v.map(serializar);
+    if (typeof v === 'object') {
+      var o = {};
+      Object.keys(v).forEach(function (k) { o[k] = serializar(v[k]); });
+      return o;
+    }
+    return v;
+  }
+
+  /* Lê TODAS as coleções do servidor, cruas: { colecao: [{ id, dados }] }.
+     Não passa pelo cache do store, que é traduzido (autorizados vira
+     usuarios, ocupações quebradas ficam de quarentena). */
+  function lerBackup() {
+    var saida = {};
+    return global.Promise.all(COLECOES_BACKUP.map(function (nome) {
+      return db.collection(nome).get().then(function (snap) {
+        var l = [];
+        snap.forEach(function (d) { l.push({ id: d.id, dados: serializar(d.data() || {}) }); });
+        l.sort(function (a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; });
+        saida[nome] = l;
+      });
+    })).then(function () { return saida; });
+  }
+
+  /* Apaga em lotes de 400 (o teto do Firestore é 500 por lote), um lote por
+     vez. Lote que falha não desfaz os anteriores: quem chama relê o banco e
+     roda de novo, e o que já saiu não está mais lá para apagar. */
+  function apagarEmLotes(colecao, ids, aoAvancar) {
+    var feitos = 0;
+    var lotes = [];
+    for (var i = 0; i < ids.length; i += 400) lotes.push(ids.slice(i, i + 400));
+    return lotes.reduce(function (p, lote) {
+      return p.then(function () {
+        var b = db.batch();
+        lote.forEach(function (id) { b['delete'](db.collection(colecao).doc(String(id))); });
+        return b.commit().then(function () {
+          feitos += lote.length;
+          if (aoAvancar) aoAvancar(colecao, feitos, ids.length);
+        });
+      });
+    }, global.Promise.resolve()).then(function () { return feitos; });
+  }
+
+  /* Índice zerado: o documento continua existindo, com `itens` vazio. */
+  function zerarIndice(agrupamentoId) {
+    return db.collection('indices').doc(String(agrupamentoId))
+      .set({ agrupamentoId: String(agrupamentoId), itens: [] });
+  }
+
   /* Atualiza só o resumo no índice — usado quando a ocupação muda de
      vigência ou é encerrada, sem sair do sistema. */
   function atualizarIndice(agrupamentoId, ocupacaoId, resumo) {
@@ -332,6 +407,8 @@
     novoId: novoId, gravar: gravar, apagar: apagar, apagarVarios: apagarVarios,
     gravarOcupacao: gravarOcupacao, removerOcupacao: removerOcupacao,
     desindexarOcupacao: desindexarOcupacao, atualizarIndice: atualizarIndice,
-    transacaoOcupacoes: transacaoOcupacoes
+    transacaoOcupacoes: transacaoOcupacoes,
+    COLECOES_BACKUP: COLECOES_BACKUP, lerBackup: lerBackup,
+    apagarEmLotes: apagarEmLotes, zerarIndice: zerarIndice
   };
 })(window);
