@@ -194,6 +194,8 @@
      Com outro servidor (o python da porta 3000) a função não existe, e o que
      se vê é o toast de e-mail que não saiu — com a reserva salva. */
   var EMAILS = /[?&]emails=1/.test(location.search);
+  var FALHA_VIRADA = /[?&]faltavirada=(\d+)/.exec(location.search);
+  if (FALHA_VIRADA) global.__falharVirada = { colecao: 'ocupacoes', depois: Number(FALHA_VIRADA[1]) };
 
   /* O banco de mentira guarda o que FOI GRAVADO, documento a documento, com
      merge e hora da gravação, como o Firestore. Enquanto `gravar` só escrevia
@@ -258,7 +260,63 @@
       AUTORIZADOS.forEach(function (x) { if (x.id === email) a = x; });
       return ok(a);
     },
-    lerColecao: function () { return ok([]); },
+    /* Backup e virada (10/12/2026). `lerColecao` passou a ler o banco de
+       mentira (antes devolvia vazio; ninguém a chamava). Os índices vivem em
+       __indices, fora do banco, e entram como coleção `indices`.
+       `?faltavirada=N` (ou __falharVirada = { colecao, depois }) faz o
+       apagamento em lote falhar UMA vez depois de N documentos daquela
+       coleção — é a falha no meio que a virada precisa retomar. */
+    lerColecao: function (nome) {
+      if (!banco) montarBanco();
+      if (nome === 'indices') {
+        return ok(Object.keys(global.__indices).map(function (ag) {
+          return { id: ag, agrupamentoId: ag, itens: copia(global.__indices[ag]) };
+        }));
+      }
+      return ok(Object.keys(banco[nome] || {}).map(function (id) {
+        var o = copia(banco[nome][id].dados); o.id = id; return o;
+      }));
+    },
+    COLECOES_BACKUP: ['config', 'autorizados', 'agrupamentos', 'clinicas', 'disciplinas', 'turmas',
+      'alunos', 'matriculas', 'ocupacoes', 'manutencoes', 'atribuicoes', 'indices'],
+    lerBackup: function () {
+      if (!banco) montarBanco();
+      var saida = {};
+      global.Nuvem.COLECOES_BACKUP.forEach(function (nome) {
+        var l;
+        if (nome === 'indices') {
+          l = Object.keys(global.__indices).map(function (ag) {
+            return { id: ag, dados: { agrupamentoId: ag, itens: copia(global.__indices[ag]) } };
+          });
+        } else {
+          l = Object.keys(banco[nome] || {}).map(function (id) { return { id: id, dados: copia(banco[nome][id].dados) }; });
+        }
+        l.sort(function (a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; });
+        saida[nome] = l;
+      });
+      log('lerBackup');
+      return ok(saida);
+    },
+    apagarEmLotes: function (c, ids, aoAvancar) {
+      var falha = global.__falharVirada;
+      var feitos = 0;
+      for (var i = 0; i < ids.length; i++) {
+        if (falha && falha.colecao === c && feitos >= falha.depois) {
+          global.__falharVirada = null;
+          log('apagarEmLotes ' + c + ' FALHOU depois de ' + feitos);
+          return global.Promise.reject(new Error('falha simulada pelo harness no meio do lote'));
+        }
+        foraDoBanco(c, ids[i]); feitos++;
+      }
+      if (aoAvancar) aoAvancar(c, feitos, ids.length);
+      log('apagarEmLotes ' + c + ' ' + feitos);
+      return ok(feitos);
+    },
+    zerarIndice: function (ag) {
+      global.__indices[ag] = [];
+      log('zerarIndice ' + ag);
+      return ok();
+    },
     lerConfig: function () { return ok(acervo().config); },
     carregarTudo: function () {
       if (!banco) montarBanco();

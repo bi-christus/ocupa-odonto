@@ -2512,6 +2512,160 @@
     }).then(function (r) { r.contagem = contagem; return r; });
   }
 
+  /* ── Backup e virada de semestre (10/12/2026) ─────────────────────────
+     A virada tira do banco as reservas (a coleção `ocupacoes` inteira:
+     recorrentes, pontuais, pedidos, excluídas, encontros alterados), zera o
+     `indices/{agrupamentoId}` de cada agrupamento e apaga as disciplinas
+     (com o vínculo dos professores, que mora nelas). Fica o resto:
+     acessos, estrutura, parâmetros, manutenções, nomes nas cadeiras e o
+     legado `turmas`/`alunos`/`matriculas`, que não pesa e não aparece.
+     Nada é copiado para o semestre novo.
+
+     É operação em massa: não passa por `avisando` e não gera e-mail.
+     Também não passa por `persistir`, que desfaria o cache peça por peça —
+     aqui a falha pode ser parcial, e quem sabe o que sobrou é o servidor.
+     Por isso é idempotente: cada passo relê o banco e só age no que ainda
+     está lá; rodar de novo termina o que faltou. */
+  var SAI_NA_VIRADA = ['ocupacoes', 'indices', 'disciplinas'];
+
+  /* Envelope do arquivo de backup. `colecoes` vem cru de N.lerBackup. */
+  function montarBackup(colecoes) {
+    var contagens = {};
+    Object.keys(colecoes).forEach(function (k) { contagens[k] = colecoes[k].length; });
+    return {
+      formato: 'ocupa-backup', versaoFormato: 1,
+      projeto: 'ocupa-odonto',
+      geradoEm: new Date().toISOString(), geradoPor: euId(),
+      /* Hora de Brasília, para o nome do arquivo (geradoEm é UTC). */
+      geradoEmLocal: C.hojeISO() + ' ' + C.agoraHHMM(),
+      periodoLetivo: estado.periodoLetivo, semestre: estado.semestre,
+      tiposEspeciais: 'Valores com "__tipo" (timestamp, geopoint, referencia, bytes) eram tipos do Firestore; timestamp guarda segundos e nanos.',
+      contagens: contagens,
+      colecoes: colecoes
+    };
+  }
+
+  function nomeDoBackup(backup) {
+    var dia = String(backup.geradoEmLocal).slice(0, 10);
+    var hora = String(backup.geradoEmLocal).slice(11, 16).replace(':', 'h');
+    return 'ocupa-backup-' + dia + '-' + hora + '-semestre-' + (backup.periodoLetivo || 'sem-periodo') + '.json';
+  }
+
+  /* Sugestão do período do semestre novo a partir da data de início — a
+     mesma regra da semente (janeiro a junho = .1). */
+  function periodoDaData(iso) {
+    if (!C.dataValida(iso)) return '';
+    var d = C.parseISO(iso);
+    return d.getFullYear() + '.' + (d.getMonth() < 6 ? '1' : '2');
+  }
+
+  /* Prévia: o que sai e o que fica, contado sobre o MESMO retrato que foi
+     para o arquivo de backup. */
+  function planoDeVirada(backup) {
+    var col = backup.colecoes;
+    function n(k) { return (col[k] || []).length; }
+    var oc = (col.ocupacoes || []).map(function (x) { return x.dados || {}; });
+    var disc = (col.disciplinas || []).map(function (x) { return x.dados || {}; });
+    var manut = (col.manutencoes || []).map(function (x) { return x.dados || {}; });
+    var itensIndice = 0;
+    (col.indices || []).forEach(function (x) { itensIndice += ((x.dados && x.dados.itens) || []).length; });
+
+    var hoje = C.hojeISO(), fim = estado.semestre.fim;
+    var porVir = 0;
+    if (C.dataValida(fim) && fim >= hoje) porVir = ocorrenciasIntervalo(hoje, fim).length;
+
+    return {
+      ids: {
+        ocupacoes: (col.ocupacoes || []).map(function (x) { return x.id; }),
+        disciplinas: (col.disciplinas || []).map(function (x) { return x.id; }),
+        indices: (col.indices || []).map(function (x) { return x.id; })
+      },
+      sai: {
+        ocupacoes: oc.length,
+        recorrentes: oc.filter(function (o) { return o.tipo !== 'pontual'; }).length,
+        pontuais: oc.filter(function (o) { return o.tipo === 'pontual' && (!o.situacao || o.situacao === 'aprovada'); }).length,
+        pedidos: oc.filter(function (o) { return o.tipo === 'pontual' && o.situacao && o.situacao !== 'aprovada'; }).length,
+        excluidas: oc.filter(function (o) { return !!o.excluidaEm; }).length,
+        indices: n('indices'), itensIndice: itensIndice,
+        disciplinas: disc.length,
+        graduacao: disc.filter(function (d) { return d.nivel !== 'pos'; }).length,
+        pos: disc.filter(function (d) { return d.nivel === 'pos'; }).length,
+        comProfessores: disc.filter(function (d) { return (d.professores || []).length > 0; }).length
+      },
+      fica: {
+        autorizados: n('autorizados'), agrupamentos: n('agrupamentos'), clinicas: n('clinicas'),
+        config: n('config'),
+        manutencoes: manut.length,
+        manutencoesAbertas: manut.filter(function (m) { return m.status === 'aberta'; }).length,
+        atribuicoes: n('atribuicoes'),
+        turmas: n('turmas'), alunos: n('alunos'), matriculas: n('matriculas')
+      },
+      semestreAtual: { periodoLetivo: estado.periodoLetivo, inicio: estado.semestre.inicio, fim: fim },
+      semestreAcabou: !C.dataValida(fim) || fim < hoje,
+      encontrosPorVir: porVir
+    };
+  }
+
+  /* Executa a virada. `novo` = { periodoLetivo, inicio, fim }.
+     `aoAvancar(texto)` narra o passo para a tela.
+     Antes de apagar, confere que o banco não ganhou reserva nem disciplina
+     DEPOIS do backup: o que não está no arquivo não pode sair. */
+  function executarVirada(plano, novo, aoAvancar) {
+    function narrar(t) { if (aoAvancar) aoAvancar(t); }
+    var etapa = 'conferência';
+    var feito = { ocupacoes: 0, indices: 0, disciplinas: 0 };
+    var noBackup = {};
+    plano.ids.ocupacoes.concat(plano.ids.disciplinas).forEach(function (id) { noBackup[id] = true; });
+    var atuais = {};
+
+    narrar('Conferindo o banco contra o backup…');
+    return global.Promise.all(SAI_NA_VIRADA.map(function (k) {
+      return N.lerColecao(k).then(function (l) { atuais[k] = l.map(function (d) { return d.id; }); });
+    })).then(function () {
+      var novos = atuais.ocupacoes.concat(atuais.disciplinas).filter(function (id) { return !noBackup[id]; });
+      if (novos.length) {
+        throw { mensagem: 'O banco tem ' + C.plural(novos.length, 'registro') + ' que não está no backup ' +
+          '(gravado depois dele). Nada foi apagado. Feche, abra de novo e baixe um backup novo.' };
+      }
+      etapa = 'reservas';
+      narrar('Apagando ' + C.plural(atuais.ocupacoes.length, 'reserva') + '…');
+      return N.apagarEmLotes('ocupacoes', atuais.ocupacoes, function (c, i, t) { feito.ocupacoes = i; narrar('Reservas: ' + i + ' de ' + t); });
+    }).then(function (q) {
+      feito.ocupacoes = q;
+      etapa = 'índices';
+      /* Todo índice existente e o de todo agrupamento: zerado, não apagado. */
+      var ags = atuais.indices.slice();
+      estado.agrupamentos.forEach(function (g) { if (ags.indexOf(g.id) === -1) ags.push(g.id); });
+      narrar('Zerando ' + C.plural(ags.length, 'índice') + ' de cadeiras…');
+      return ags.reduce(function (p, ag) {
+        return p.then(function () { return N.zerarIndice(ag).then(function () { feito.indices++; }); });
+      }, global.Promise.resolve());
+    }).then(function () {
+      etapa = 'disciplinas';
+      narrar('Apagando ' + C.plural(atuais.disciplinas.length, 'disciplina') + '…');
+      return N.apagarEmLotes('disciplinas', atuais.disciplinas, function (c, i, t) { feito.disciplinas = i; narrar('Disciplinas: ' + i + ' de ' + t); });
+    }).then(function (q) {
+      feito.disciplinas = q;
+      etapa = 'semestre';
+      narrar('Gravando o semestre ' + novo.periodoLetivo + '…');
+      /* Por último: enquanto o semestre não muda, a virada não terminou, e
+         a tela continua oferecendo rodar de novo. */
+      return N.gravar('config', 'sistema', {
+        periodoLetivo: novo.periodoLetivo,
+        semestre: { inicio: novo.inicio, fim: novo.fim }
+      });
+    }).then(function () {
+      narrar('Relendo o banco…');
+      return carregar().then(function () { commit(); return { ok: true, feito: feito }; });
+    }, function (e) {
+      var msg = (e && e.mensagem) || (e && e.message) || 'falha de rede ou de permissão';
+      if (global.console) global.console.error('virada parou em ' + etapa + ':', e);
+      /* O cache pode ter ficado para trás em relação ao banco: relê. */
+      return carregar().then(function () { commit(); }, function () { })
+        .then(function () { return { ok: false, etapa: etapa, feito: feito, mensagem: msg, codigo: e && e.code }; });
+    });
+  }
+
   /* ── Mutações: acessos ────────────────────────────────────────────────
      Com a lista no Firestore, conceder acesso pela tela voltou a ser
      verdade: vale para todo mundo, não só para o navegador de quem clicou.
@@ -2837,6 +2991,8 @@
     vincularDisciplinas: vincularDisciplinas, vincularProfessores: vincularProfessores,
     separarTurmaDoNome: separarTurmaDoNome,
     planoDeLimpeza: planoDeLimpeza, executarLimpeza: executarLimpeza,
+    montarBackup: montarBackup, nomeDoBackup: nomeDoBackup, periodoDaData: periodoDaData,
+    planoDeVirada: planoDeVirada, executarVirada: executarVirada,
     manutencoesAbertas: manutencoesAbertas, cadeiraEmManutencao: cadeiraEmManutencao,
     cadeirasOperantes: cadeirasOperantes, historicoCadeira: historicoCadeira,
     ocorrenciasDoDia: ocorrenciasDoDia, ocorrenciasIntervalo: ocorrenciasIntervalo,

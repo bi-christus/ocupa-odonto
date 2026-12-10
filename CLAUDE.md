@@ -682,6 +682,38 @@ pessoa digitar a senha de app no próprio terminal. Agente não digita nem lê a
 
 ---
 
+## Backup e virada de semestre (10/12/2026)
+
+Em Estrutura, abaixo dos Parâmetros, só para quem tem `estrutura.editar`
+(coordenação): **Baixar backup** e **Virar semestre**.
+
+- **Backup** (`Nuvem.lerBackup` → `S.montarBackup`): lê do SERVIDOR, não do
+  cache, as coleções de `Nuvem.COLECOES_BACKUP` — as nove do boot mais
+  `config`, `matriculas` e `indices`. O SDK web não lista coleções: **coleção
+  nova no sistema entra nessa lista, senão fica fora do backup**. Arquivo
+  JSON `ocupa-backup-AAAA-MM-DD-HHhMM-semestre-X.json`, com `contagens` e
+  `colecoes: { nome: [{ id, dados }] }`. Tipo do Firestore vira objeto com
+  `__tipo` (`timestamp` guarda segundos e nanos), reversível.
+- **Virada** (`S.planoDeVirada` + `S.executarVirada`): o modal OBRIGA baixar o
+  backup primeiro, e a prévia é contada sobre esse mesmo retrato (sai × fica,
+  com aviso de encontros por vir se o semestre gravado ainda não acabou).
+  Pede início, fim, semestre (sugerido pela data: jan–jun = .1) e a
+  confirmação digitada `VIRAR 2027.1`.
+- **Sai**: a coleção `ocupacoes` inteira, os `indices/{ag}` ZERADOS (o
+  documento fica, `itens: []`) e `disciplinas` (com `professores`). **Fica**:
+  acessos, estrutura, parâmetros, manutenções, `atribuicoes` e o legado
+  `turmas`/`alunos`/`matriculas`. Nada é copiado para o semestre novo.
+- Ordem: confere que o banco não tem reserva/disciplina fora do backup (se
+  tem, para sem apagar nada) → apaga ocupações em lotes de 400 → zera
+  índices → apaga disciplinas → grava `periodoLetivo` e `semestre` POR
+  ÚLTIMO. **Idempotente**: cada passo relê o banco; falha no meio mostra a
+  etapa e "Tentar de novo" termina o resto. Recusa por permissão é dita como
+  Security Rule — não contorne.
+- Operação em massa: não passa por `avisando` nem por `persistir`, e não
+  envia e-mail.
+- Harness: `?faltavirada=N` faz o apagamento das ocupações falhar uma vez
+  depois de N documentos.
+
 ## Exclusão de reservas — reversível
 
 `agenda.excluir`, só do coordenador. Excluir **não apaga o documento**: grava
