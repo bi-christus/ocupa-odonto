@@ -25,6 +25,13 @@
 
   function maiorData(a, b) { if (!a) return b; if (!b) return a; return a > b ? a : b; }
   function menorData(a, b) { if (!a) return b; if (!b) return a; return a < b ? a : b; }
+  /* Sugestão de "Repete até" quando a vigência começa fora do semestre
+     gravado: o fim do semestre DAQUELA data (30/06 ou o último dia do ano,
+     pela mesma regra jan–jun = .1). Só sugestão: a pessoa ajusta. */
+  function fimDoSemestreDe(iso) {
+    var d = global.Core.parseISO(iso);
+    return d.getFullYear() + (d.getMonth() < 6 ? '-06-30' : '-12-31');
+  }
   function inteiro(v) {
     var n = Number(v);
     return (String(v).trim() !== '' && Math.floor(n) === n) ? n : null;
@@ -85,7 +92,10 @@
     if (editando) modo = doc.tipo === 'pontual' ? 'pontual' : 'recorrente';
 
     var lim = limitesSemestre();
-    var inicioUtil = menorData(maiorData(lim.inicio, C.hojeISO()), lim.fim);
+    /* Desde 14/12/2026 a reserva pode cair fora do semestre gravado (o
+       planejamento do seguinte). O ponto de partida é hoje, ou a abertura do
+       semestre quando ela ainda não chegou. */
+    var inicioUtil = maiorData(lim.inicio, C.hojeISO());
 
     /* ── Linhas ───────────────────────────────────────────────────────────
        Cada linha é uma ocupação: onde, quantas cadeiras, quando. A
@@ -125,7 +135,7 @@
       cor: '',
       dias: [1, 3],
       vigenciaInicio: inicioUtil,
-      vigenciaFim: lim.fim,
+      vigenciaFim: lim.fim >= inicioUtil ? lim.fim : fimDoSemestreDe(inicioUtil),
       linhas: [novaLinha()]
     };
     if (editando) {
@@ -307,7 +317,8 @@
            clicado também precisa fazer sentido na recorrente: vira o único
            dia da semana marcado e o começo da vigência. */
         form.dias = [C.weekday(ini.data)];
-        if (ini.data >= lim.inicio && ini.data <= lim.fim) form.vigenciaInicio = ini.data;
+        form.vigenciaInicio = ini.data;
+        if (!(form.vigenciaFim >= ini.data)) form.vigenciaFim = fimDoSemestreDe(ini.data);
       }
       encaixarNaJanela(l);
       /* Sem clínica apontada — o clique na grade da semana é por dia e hora,
@@ -639,12 +650,9 @@
         campoCadeiras
       ];
       if (modo === 'pontual') {
-        var l0 = limitesSemestre();
-        var minPontual = maiorData(l0.inicio, C.hojeISO());
-        if (minPontual > l0.fim) minPontual = l0.inicio;
         campos.push(U.campo('Data', C.el('input', editando
           ? { class: 'input', type: 'date', value: l.data, oninput: mudarData }
-          : { class: 'input', type: 'date', value: l.data, min: minPontual, max: l0.fim, oninput: mudarData })));
+          : { class: 'input', type: 'date', value: l.data, min: C.hojeISO(), max: S.limiteFuturo(), oninput: mudarData })));
       }
       function mudarData(ev) {
         var v = ev.target.value;
@@ -743,17 +751,18 @@
           U.seletorDias(form.dias, function () { atualizar(); })
         ]));
         var l = limitesSemestre();
+        var minVig = menorData(l.inicio, C.hojeISO());
         corpo.appendChild(C.el('div', { class: 'grid-fields', style: 'margin-top:16px' }, [
           U.campo('Repete de', C.el('input', {
             class: 'input', type: 'date', value: form.vigenciaInicio,
-            min: editando ? null : l.inicio, max: editando ? null : l.fim,
+            min: editando ? null : minVig, max: editando ? null : S.limiteFuturo(),
             oninput: function (ev) { form.vigenciaInicio = ev.target.value; atualizar(); }
           }), 'primeira semana'),
           U.campo('Repete até', C.el('input', {
             class: 'input', type: 'date', value: form.vigenciaFim,
-            min: editando ? null : l.inicio, max: editando ? null : l.fim,
+            min: editando ? null : minVig, max: editando ? null : S.limiteFuturo(),
             oninput: function (ev) { form.vigenciaFim = ev.target.value; atualizar(); }
-          }), 'fim do semestre ' + e.periodoLetivo)
+          }), 'o semestre ' + e.periodoLetivo + ' vai até ' + C.fmtDiaAno(l.fim))
         ]));
         acao.textContent = editando ? (form.linhas.length > 1 ? 'Salvar e criar ' + C.plural(form.linhas.length - 1, 'faixa nova', 'faixas novas') : 'Salvar alterações')
           : form.linhas.length > 1 ? 'Criar ' + form.linhas.length + ' recorrências' : 'Criar recorrência';
@@ -867,8 +876,6 @@
        pode prometer as duas se só cabe uma. */
     function analisar() {
       var l0 = limitesSemestre();
-      var minPontual = maiorData(l0.inicio, C.hojeISO());
-      if (minPontual > l0.fim) minPontual = l0.inicio;
       var gerais = [];
 
       if (!form.disciplinaId) {
@@ -890,9 +897,12 @@
           gerais.push('Informe o período de vigência.');
         } else if (form.vigenciaFim < form.vigenciaInicio) {
           gerais.push('"Repete até" precisa ser depois de "Repete de".');
-        } else if (!editando && (form.vigenciaInicio < l0.inicio || form.vigenciaFim > l0.fim)) {
-          gerais.push('A vigência precisa ficar dentro do semestre — de ' +
-            C.fmtDiaAno(l0.inicio) + ' a ' + C.fmtDiaAno(l0.fim) + '.');
+        } else if (!editando && form.vigenciaInicio < menorData(l0.inicio, C.hojeISO())) {
+          /* Dentro do semestre já começado a vigência pode partir da
+             abertura dele, como sempre; fora dele, nada antes de hoje. */
+          gerais.push('"Repete de" não pode ser antes de ' + C.fmtDiaAno(menorData(l0.inicio, C.hojeISO())) + '.');
+        } else if (!editando && form.vigenciaFim > S.limiteFuturo()) {
+          gerais.push('"Repete até" passa de ' + C.fmtDiaAno(S.limiteFuturo()) + ' — confira o ano.');
         } else if (!datasRecorrencia().length) {
           gerais.push('O período de vigência não gera nenhum encontro.');
         }
@@ -920,8 +930,10 @@
         if (modo === 'pontual') {
           if (!C.dataValida(l.data)) erros.push('Informe a data.');
           else if (C.weekday(l.data) === 0) erros.push('Domingo não entra na grade da semana — escolha de segunda a sábado.');
-          else if (!editando && (l.data < minPontual || l.data > l0.fim)) {
-            erros.push('A data precisa ficar entre ' + C.fmtDiaAno(minPontual) + ' e ' + C.fmtDiaAno(l0.fim) + '.');
+          else if (!editando && l.data < C.hojeISO()) {
+            erros.push('A data já passou — o cadastro começa em ' + C.fmtDiaAno(C.hojeISO()) + '.');
+          } else if (!editando && l.data > S.limiteFuturo()) {
+            erros.push('A data passa de ' + C.fmtDiaAno(S.limiteFuturo()) + ' — confira o ano.');
           }
         }
         var datas = datasDaLinha(l);
@@ -1027,7 +1039,7 @@
           C.plural(r0.datas.length, 'encontro', 'encontros') +
           ' entre ' + (C.dataValida(form.vigenciaInicio) ? C.fmtDiaAno(form.vigenciaInicio) : '—') +
           ' e ' + (C.dataValida(form.vigenciaFim) ? C.fmtDiaAno(form.vigenciaFim) : '—') +
-          ' · ' + C.fmtHoras(dur * r0.datas.length) + ' no semestre'
+          ' · ' + C.fmtHoras(dur * r0.datas.length) + ' no total'
         ]));
         painelPre.appendChild(C.el('div', { class: 'muted' }, [
           rotuloDisc + ' · ' + S.rotuloEscopoCurto(l0.agrupamentoId, l0.escopo) + ' · ' +
@@ -1058,6 +1070,19 @@
           painelPre.appendChild(C.el('div', { class: 'muted', text:
             'As cadeiras são escolhidas na aprovação, da menor para a maior entre as livres.' }));
         }
+      }
+
+      /* Fora do semestre gravado (14/12/2026): uma linha neutra na prévia,
+         e só. Não bloqueia, não pede confirmação, não é alerta: reservar o
+         semestre seguinte com antecedência é o uso esperado. */
+      var todasDatas = [];
+      an.linhas.forEach(function (r) { todasDatas = todasDatas.concat(r.datas || []); });
+      var fora = S.foraDoSemestre(todasDatas);
+      if (fora) {
+        painelPre.appendChild(C.el('div', { class: 'muted' }, [
+          (fora === todasDatas.length ? 'Fora do semestre ' : C.plural(fora, 'encontro') + ' de ' + todasDatas.length +
+            ' fora do semestre ') + S.rotuloSemestre() + ' — reserva antecipada.'
+        ]));
       }
 
       /* Avisos */

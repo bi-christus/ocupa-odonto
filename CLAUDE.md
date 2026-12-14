@@ -699,20 +699,57 @@ Em Estrutura, abaixo dos Parâmetros, só para quem tem `estrutura.editar`
   com aviso de encontros por vir se o semestre gravado ainda não acabou).
   Pede início, fim, semestre (sugerido pela data: jan–jun = .1) e a
   confirmação digitada `VIRAR 2027.1`.
-- **Sai**: a coleção `ocupacoes` inteira, os `indices/{ag}` ZERADOS (o
-  documento fica, `itens: []`) e `disciplinas` (com `professores`). **Fica**:
+- **Sai** (desde 14/12/2026, com a reserva antecipada): a reserva cujo
+  ÚLTIMO dia (`vigenciaFim`, ou a véspera do encerramento; a `data` na
+  pontual) é anterior ao início do novo semestre — recorrentes, pontuais,
+  pedidos, excluídas —, as entradas dela nos `indices/{ag}`
+  (`N.tirarDoIndice`, em transação) e as disciplinas que nenhuma reserva
+  restante usa (`S.disciplinaIdDe`, com o legado da turma). **Fica** o que
+  cai a partir do início novo, com índice e disciplinas; o encontro
+  alterado e a recorrência de origem ficam ou saem JUNTOS. E fica o resto:
   acessos, estrutura, parâmetros, manutenções, `atribuicoes` e o legado
-  `turmas`/`alunos`/`matriculas`. Nada é copiado para o semestre novo.
+  `turmas`/`alunos`/`matriculas`. Nada é copiado. A prévia só aparece
+  depois de informado o início do novo semestre, e muda com ele.
 - Ordem: confere que o banco não tem reserva/disciplina fora do backup (se
-  tem, para sem apagar nada) → apaga ocupações em lotes de 400 → zera
-  índices → apaga disciplinas → grava `periodoLetivo` e `semestre` POR
-  ÚLTIMO. **Idempotente**: cada passo relê o banco; falha no meio mostra a
+  tem, para sem apagar nada) → apaga as ocupações que saem em lotes de 400 →
+  tira-as dos índices → apaga as disciplinas sem reserva → grava
+  `periodoLetivo` e `semestre` POR ÚLTIMO. **Idempotente**: cada passo relê o banco; falha no meio mostra a
   etapa e "Tentar de novo" termina o resto. Recusa por permissão é dita como
   Security Rule — não contorne.
 - Operação em massa: não passa por `avisando` nem por `persistir`, e não
   envia e-mail.
 - Harness: `?faltavirada=N` faz o apagamento das ocupações falhar uma vez
   depois de N documentos.
+
+## Reserva fora do semestre — antecipada (14/12/2026)
+
+Pedido da coordenação (Elisa, barrada ao lançar a recorrência de
+25/01–25/06/2027 com o semestre 2026.2 ainda gravado até 25/12): **o fim do
+semestre gravado deixou de ser limite**. Recorrente e pontual, no
+formulário, no pedido do professor, na edição e no clique ou arraste da
+grade (`podeCriarEm`), aceitam de hoje até `S.limiteFuturo()` (hoje + 2
+anos, guarda contra ano digitado errado). Data passada segue barrada; a
+recorrente ainda pode começar na abertura de um semestre já em curso.
+
+- **Aviso, não bloqueio**: uma linha `muted` na prévia do formulário —
+  "Fora do semestre 2026.2 (24/08–25/12/2026) — reserva antecipada." (ou
+  "N encontros de M fora…"). Sem alerta, sem confirmação, botão nunca
+  desabilitado por isso. Na agenda, só "fora do semestre 2026.2" apagado ao
+  lado do título da semana. Helpers: `S.dentroDoSemestre`,
+  `S.foraDoSemestre(datas)`, `S.rotuloSemestre`.
+- `criarRecorrencia` **não recorta mais a vigência** ao semestre (o corte
+  antigo transformaria 2027 em 2026 em silêncio). `periodoLetivo` da
+  recorrente é `S.periodoDe(vigenciaInicio)`: o do semestre gravado se
+  começa dentro dele, senão o da data (jan–jun = .1); a edição recalcula.
+- "Repete até" padrão fora do semestre: o fim do semestre daquela data
+  (30/06 ou 31/12), só sugestão.
+- **Por disciplina** e a folha dela usam `S.periodoDaDisciplina(id)`: o
+  semestre esticado até a última reserva da disciplina (ou começando na
+  primeira, se todas são posteriores).
+- Disponibilidade, transação e índice nunca dependeram do semestre.
+- Contagens "no semestre" (Disciplinas, CSV) continuam sendo só do
+  semestre gravado, de propósito.
+- Harness: `?semestre=2026-08-24,2026-12-25` grava o semestre de produção.
 
 ## Exclusão de reservas — reversível
 
@@ -945,8 +982,8 @@ garantia de que o agrupamento existe ou de que a data cabe no semestre.
   cima é escopo `a`, a de baixo é `b`. As guias horizontais levam
   `pointer-events:none`, senão o clique na linha de 1px não chega à trilha.
 - **Onde não dá para criar não há affordance nenhuma.** `podeCriarEm(data)`
-  cobre a mesma faixa que o formulário aceita — de hoje (ou da abertura do
-  semestre) ao fim do semestre. **Hoje aceita lançamento**; o que não existe é
+  cobre a mesma faixa que o formulário aceita — de hoje a dois anos à frente
+  (o fim do semestre deixou de ser limite em 14/12/2026). **Hoje aceita lançamento**; o que não existe é
   cadastro retroativo, e isso é regra antiga da validação do formulário, não
   da tela.
 - **Dia passado se anuncia sozinho, sem texto.** Classe `.passado` nas células
