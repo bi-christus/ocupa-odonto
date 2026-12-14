@@ -210,10 +210,17 @@
       : vista === 'excluidas'
         ? 'Reservas excluídas'
         : vista === 'disciplina'
-          ? 'Disciplina no semestre ' + S.estado.periodoLetivo
+          ? 'Por disciplina'
           : 'Ocupações · ' + rotuloSemana();
+    /* Semana inteira fora do semestre gravado (14/12/2026): só uma nota
+       apagada ao lado do título — é planejamento, não erro. */
+    var semanaFora = (vista === 'semana' || vista === 'dia') &&
+      !S.dentroDoSemestre(refSemana) && !S.dentroDoSemestre(S.fimDaSemana(refSemana));
     return C.el('div', { class: 'page-head' }, [
-      C.el('h2', { text: titulo }),
+      C.el('h2', {}, [titulo, semanaFora ? C.el('span', {
+        class: 'muted', style: 'font-size:13px;font-weight:400;margin-left:10px;letter-spacing:0;text-transform:none',
+        text: 'fora do semestre ' + S.estado.periodoLetivo
+      }) : null]),
       C.el('div', { class: 'row', style: 'gap:10px' }, [
         (vista === 'semana' || vista === 'dia') ? C.el('div', { class: 'row', style: 'gap:4px' }, [
           C.el('button', { class: 'chip-btn', text: '‹', 'aria-label': 'Semana anterior', title: 'Semana anterior',
@@ -815,17 +822,16 @@
 
   /* ── Lançamento pelo clique na grade ──────────────────────────────────
      A faixa em que o clique vira formulário é a mesma que o formulário
-     aceita: de hoje (ou da abertura do semestre, quando ela ainda não
-     chegou) até o fim do semestre. Fora dela a célula não ganha affordance
+     aceita: de hoje até dois anos à frente. Fora dela a célula não ganha affordance
      nenhuma — abrir um formulário que já nasce recusado ensina o contrário
      do que a regra diz. */
+  /* Desde 14/12/2026 o fim do semestre deixou de ser limite: a coordenação
+     planeja o semestre seguinte pela própria grade. O limite é o do
+     formulário — de hoje a dois anos à frente. */
   function podeCriarEm(data) {
     if (!S.pode('agenda.criarRecorrente') && !S.pode('agenda.criarPontual')) return false;
-    var s = S.estado.semestre || {};
-    var hoje = C.hojeISO();
-    var ini = (C.dataValida(s.inicio) && s.inicio > hoje) ? s.inicio : hoje;
-    if (data < ini) return false;
-    if (C.dataValida(s.fim) && data > s.fim) return false;
+    if (data < C.hojeISO()) return false;
+    if (data > S.limiteFuturo()) return false;
     return true;
   }
 
@@ -1279,9 +1285,10 @@
       return caixa;
     }
     var d = S.disciplina(discSel);
-    var sem = S.estado.semestre || {};
-    var ini = C.dataValida(sem.inicio) ? sem.inicio : C.startOfWeek(C.hojeISO());
-    var fim = C.dataValida(sem.fim) && sem.fim >= ini ? sem.fim : C.addDays(ini, 18 * 7);
+    /* O semestre, esticado até a última reserva (14/12/2026: reserva
+       antecipada do semestre seguinte também aparece aqui). */
+    var faixa = S.periodoDaDisciplina(d.id);
+    var ini = faixa.inicio, fim = faixa.fim;
     var hoje = C.hojeISO();
     var occs = S.ocorrenciasIntervalo(ini, fim).filter(function (o) { return o.disciplinaId === d.id; });
     var porData = {};
@@ -1314,7 +1321,7 @@
         text: (S.ehEspecializacao(d) ? 'Pós-graduação' : (d.codigo || 'Graduação')) + ' · ' +
           (profs.length ? 'professores: ' + profs.join(', ') : 'nenhum professor vinculado — vincule em Acessos') }),
       C.el('div', { class: 'kpis', style: 'margin-top:18px' }, [
-        numero('Encontros no semestre', occs.length, realizados ? realizados + ' já realizados' : ''),
+        numero('Encontros', occs.length, realizados ? realizados + ' já realizados' : ''),
         numero('Horas na agenda', C.fmtHoras(horas).replace(' h', ''), 'h'),
         numero('Cadeiras por encontro', menor !== null ? (menor === maior ? menor : menor + '–' + maior) : '—', ''),
         numero('Clínicas', nomesClinicas.length, nomesClinicas.length <= 2 ? nomesClinicas.join(' e ') : '')
@@ -1326,7 +1333,7 @@
     grade.appendChild(C.el('div', { class: 'sem-linha sem-cab' }, [C.el('div', { class: 'sem-rot' })].concat(
       [1, 2, 3, 4, 5, 6].map(function (dow) { return C.el('div', { class: 'sem-cel', text: C.nomeDia(dow) }); }))));
     var semana = C.startOfWeek(ini), guarda = 0;
-    while (semana <= fim && guarda++ < 60) {
+    while (semana <= fim && guarda++ < 110) {
       var linha = C.el('div', { class: 'sem-linha' }, C.el('div', { class: 'sem-rot', text: C.fmtDia(semana) }));
       for (var i = 0; i < 6; i++) {
         var dia = C.addDays(semana, i);

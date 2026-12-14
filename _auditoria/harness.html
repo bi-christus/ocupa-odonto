@@ -205,6 +205,11 @@
   function montarBanco() {
     var a = acervo(), t = Date.now() - 86400000;
     if (EMAILS) a.config.parametros.enviarEmails = true;
+    /* ?semestre=2026-08-24,2026-12-25 (14/12/2026): o semestre gravado de
+       produção, para ver reserva antecipada fora dele (o acervo cria um
+       semestre que começa hoje). */
+    var SEM = /[?&]semestre=(\d{4}-\d{2}-\d{2}),(\d{4}-\d{2}-\d{2})/.exec(location.search);
+    if (SEM) a.config.semestre = { inicio: SEM[1], fim: SEM[2] };
     banco = { config: { sistema: { dados: copia(a.config), criadoEm: t, mudadoEm: t } } };
     Object.keys(a).forEach(function (col) {
       if (col === 'config') return;
@@ -312,10 +317,11 @@
       log('apagarEmLotes ' + c + ' ' + feitos);
       return ok(feitos);
     },
-    zerarIndice: function (ag) {
-      global.__indices[ag] = [];
-      log('zerarIndice ' + ag);
-      return ok();
+    tirarDoIndice: function (ag, ids) {
+      var antes = (global.__indices[ag] || []).length;
+      global.__indices[ag] = (global.__indices[ag] || []).filter(function (i) { return ids.indexOf(i.id) === -1; });
+      log('tirarDoIndice ' + ag + ' -' + (antes - global.__indices[ag].length));
+      return ok(antes - global.__indices[ag].length);
     },
     lerConfig: function () { return ok(acervo().config); },
     carregarTudo: function () {

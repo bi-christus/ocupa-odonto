@@ -376,10 +376,23 @@
     }, global.Promise.resolve()).then(function () { return feitos; });
   }
 
-  /* Índice zerado: o documento continua existindo, com `itens` vazio. */
-  function zerarIndice(agrupamentoId) {
-    return db.collection('indices').doc(String(agrupamentoId))
-      .set({ agrupamentoId: String(agrupamentoId), itens: [] });
+  /* Tira do índice as entradas destas ocupações, numa transação: na
+     virada pode haver alguém reservando o semestre novo ao mesmo tempo, e
+     regravar o índice inteiro por fora apagaria a reserva dele. Entrada que
+     já saiu não faz falta — rodar de novo não muda nada. */
+  function tirarDoIndice(agrupamentoId, ids) {
+    var fora = {};
+    ids.forEach(function (id) { fora[id] = true; });
+    var ref = db.collection('indices').doc(String(agrupamentoId));
+    return db.runTransaction(function (t) {
+      return t.get(ref).then(function (d) {
+        if (!d.exists) return 0;
+        var itens = (d.data() && d.data().itens) || [];
+        var resto = itens.filter(function (i) { return !fora[i.id]; });
+        if (resto.length !== itens.length) t.update(ref, { itens: resto });
+        return itens.length - resto.length;
+      });
+    });
   }
 
   /* Atualiza só o resumo no índice — usado quando a ocupação muda de
@@ -409,6 +422,6 @@
     desindexarOcupacao: desindexarOcupacao, atualizarIndice: atualizarIndice,
     transacaoOcupacoes: transacaoOcupacoes,
     COLECOES_BACKUP: COLECOES_BACKUP, lerBackup: lerBackup,
-    apagarEmLotes: apagarEmLotes, zerarIndice: zerarIndice
+    apagarEmLotes: apagarEmLotes, tirarDoIndice: tirarDoIndice
   };
 })(window);

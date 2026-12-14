@@ -332,9 +332,8 @@
      tela: no papel o que se procura é "quando e onde", linha a linha. */
   function disciplina(id) {
     var d = S.disciplina(id);
-    var sem = S.estado.semestre || {};
-    var ini = C.dataValida(sem.inicio) ? sem.inicio : C.hojeISO();
-    var fim = C.dataValida(sem.fim) && sem.fim >= ini ? sem.fim : C.addDays(ini, 18 * 7);
+    var faixa = d ? S.periodoDaDisciplina(d.id) : { inicio: C.hojeISO(), fim: C.hojeISO() };
+    var ini = faixa.inicio, fim = faixa.fim;
     var occs = d ? S.ocorrenciasIntervalo(ini, fim).filter(function (o) { return o.disciplinaId === d.id; }) : [];
     var horas = 0;
     occs.forEach(function (o) { horas += C.duracaoH(o.inicio, o.fim); });

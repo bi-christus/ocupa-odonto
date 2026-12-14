@@ -490,8 +490,9 @@
     function passoBackup() {
       C.clear(area).appendChild(C.el('div', {}, [
         C.el('p', { style: 'margin:0 0 12px' }, [
-          'A virada apaga ', C.el('b', { text: 'todas as reservas' }), ' (recorrentes, pontuais, pedidos e excluídas) e ',
-          C.el('b', { text: 'todas as disciplinas' }), ', com o vínculo dos professores. Não há desfazer além do backup.'
+          'A virada apaga as ', C.el('b', { text: 'reservas que terminam antes do novo semestre' }),
+          ' (recorrentes, pontuais, pedidos e excluídas) e as ', C.el('b', { text: 'disciplinas que ficarem sem reserva' }),
+          ', com o vínculo dos professores. O que já foi lançado para o novo semestre fica. Não há desfazer além do backup.'
         ]),
         C.el('p', { class: 'muted', style: 'margin:0 0 16px' },
           'Primeiro passo: baixar o backup de tudo o que está no banco agora. A prévia e a virada usam esse mesmo retrato.'),
@@ -501,7 +502,6 @@
           baixarBackup().then(function (backup) {
             if (!backup) { b.disabled = false; b.textContent = 'Baixar backup e ver a prévia'; return; }
             f.backup = backup;
-            f.plano = S.planoDeVirada(backup);
             passoPrevia();
           });
         } })
@@ -516,43 +516,48 @@
     }
 
     function passoPrevia() {
-      var p = f.plano, s = p.sai, k = p.fica;
       var botao = C.el('button', { class: 'btn btn-perigo', text: 'Virar semestre', disabled: true, onclick: executar });
       var dicaConfirma = C.el('small', { class: 'muted', style: 'font-size:11.5px' });
+      var previa = C.el('div', { style: 'margin:18px 0' });
       var campoPeriodo = C.el('input', { class: 'input', type: 'text', placeholder: 'ex.: 2027.1',
         oninput: function (ev) { f.periodo = ev.target.value.trim(); conferir(); } });
 
-      function conferir() {
-        var palavra = 'VIRAR ' + (f.periodo || '…');
-        dicaConfirma.textContent = 'Digite exatamente: ' + palavra;
-        var ok = C.dataValida(f.inicio) && C.dataValida(f.fim) && f.fim > f.inicio &&
-          /^\d{4}\.[12]$/.test(f.periodo) && f.periodo !== p.semestreAtual.periodoLetivo &&
-          f.confirmacao === palavra && !f.rodando;
-        botao.disabled = !ok;
-      }
-
-      C.clear(area).appendChild(C.el('div', {}, [
-        C.el('div', { class: 'muted', style: 'font-size:12.5px;margin-bottom:14px' },
-          'Backup baixado: ' + f.backup.arquivo + ' · ' + C.plural(totalDocumentos(f.backup), 'documento') +
-          '. Confira o arquivo na pasta de downloads antes de virar.'),
-        p.semestreAcabou ? null : C.el('div', { class: 'alert', style: 'margin-bottom:14px',
-          text: 'O semestre ' + (p.semestreAtual.periodoLetivo || '') + ' vai até ' +
-            (C.dataValida(p.semestreAtual.fim) ? C.fmtDiaAno(p.semestreAtual.fim) : '—') + ' e ainda tem ' +
-            C.plural(p.encontrosPorVir, 'encontro') + ' por vir. Virar agora tira esses encontros da agenda.' }),
-        C.el('div', { style: 'display:flex;flex-wrap:wrap;gap:24px;margin-bottom:18px' }, [
+      /* A prévia depende do início do novo semestre: sai o que termina
+         antes dele. Redesenha só quando o início muda. */
+      function desenharPrevia() {
+        C.clear(previa);
+        if (!C.dataValida(f.inicio)) {
+          f.plano = null;
+          previa.appendChild(C.el('div', { class: 'muted', text: 'Informe o início do novo semestre para ver o que sai e o que fica.' }));
+          return;
+        }
+        var p = f.plano = S.planoDeVirada(f.backup, f.inicio);
+        var s = p.sai, k = p.fica;
+        if (!p.semestreAcabou && p.encontrosPorVir) {
+          previa.appendChild(C.el('div', { class: 'alert', style: 'margin-bottom:14px',
+            text: 'O semestre ' + (p.semestreAtual.periodoLetivo || '') + ' vai até ' +
+              (C.dataValida(p.semestreAtual.fim) ? C.fmtDiaAno(p.semestreAtual.fim) : '—') + ' e ainda tem ' +
+              C.plural(p.encontrosPorVir, 'encontro') + ' por vir antes de ' + C.fmtDiaAno(f.inicio) +
+              '. Virar agora tira esses encontros da agenda.' }));
+        }
+        previa.appendChild(C.el('div', { style: 'display:flex;flex-wrap:wrap;gap:24px' }, [
           C.el('div', { style: 'flex:1 1 250px' }, [
-            C.el('h5', { text: 'Sai', style: 'margin-bottom:6px' }),
-            linha('Reservas e pedidos', s.ocupacoes),
-            linha('recorrentes', s.recorrentes),
-            linha('pontuais', s.pontuais),
-            linha('pedidos não aprovados', s.pedidos),
-            linha('das quais excluídas', s.excluidas),
-            linha('Índices de cadeiras', s.indices, 'zerados, ' + C.plural(s.itensIndice, 'item')),
-            linha('Disciplinas', s.disciplinas, s.graduacao + ' graduação · ' + s.pos + ' pós'),
+            C.el('h5', { text: 'Sai · termina antes de ' + C.fmtDiaAno(f.inicio), style: 'margin-bottom:6px' }),
+            linha('Reservas e pedidos', s.reservas.total),
+            linha('recorrentes', s.reservas.recorrentes),
+            linha('pontuais', s.reservas.pontuais),
+            linha('pedidos não aprovados', s.reservas.pedidos),
+            linha('das quais excluídas', s.reservas.excluidas),
+            linha('Entradas nos índices', s.itensIndice),
+            linha('Disciplinas sem reserva', s.disciplinas, s.graduacao + ' graduação · ' + s.pos + ' pós'),
             linha('com professores vinculados', s.comProfessores)
           ]),
           C.el('div', { style: 'flex:1 1 250px' }, [
             C.el('h5', { text: 'Fica', style: 'margin-bottom:6px' }),
+            linha('Reservas a partir de ' + C.fmtDia(f.inicio), k.reservas.total,
+              k.reservas.total ? k.reservas.recorrentes + ' recorrentes · ' + (k.reservas.pontuais + k.reservas.pedidos) + ' pontuais' : ''),
+            linha('Entradas nos índices', k.itensIndice),
+            linha('Disciplinas usadas por elas', k.disciplinas),
             linha('Acessos', k.autorizados),
             linha('Agrupamentos', k.agrupamentos),
             linha('Clínicas e ambientes', k.clinicas),
@@ -563,7 +568,22 @@
             linha('Alunos', k.alunos, 'legado'),
             linha('Matrículas', k.matriculas, 'legado')
           ])
-        ]),
+        ]));
+      }
+
+      function conferir() {
+        var palavra = 'VIRAR ' + (f.periodo || '…');
+        dicaConfirma.textContent = 'Digite exatamente: ' + palavra;
+        var ok = !!f.plano && C.dataValida(f.inicio) && C.dataValida(f.fim) && f.fim > f.inicio &&
+          /^\d{4}\.[12]$/.test(f.periodo) && f.periodo !== S.estado.periodoLetivo &&
+          f.confirmacao === palavra && !f.rodando;
+        botao.disabled = !ok;
+      }
+
+      C.clear(area).appendChild(C.el('div', {}, [
+        C.el('div', { class: 'muted', style: 'font-size:12.5px;margin-bottom:14px' },
+          'Backup baixado: ' + f.backup.arquivo + ' · ' + C.plural(totalDocumentos(f.backup), 'documento') +
+          '. Confira o arquivo na pasta de downloads antes de virar.'),
         C.el('div', { class: 'grid-fields' }, [
           U.campo('Início do novo semestre', C.el('input', { class: 'input', type: 'date',
             oninput: function (ev) {
@@ -572,11 +592,15 @@
                 f.periodo = f.periodoSugerido = S.periodoDaData(f.inicio);
                 campoPeriodo.value = f.periodo;
               }
+              desenharPrevia();
               conferir();
             } })),
           U.campo('Fim do novo semestre', C.el('input', { class: 'input', type: 'date',
             oninput: function (ev) { f.fim = ev.target.value; conferir(); } })),
-          U.campo('Semestre', campoPeriodo, 'ano.1 ou ano.2'),
+          U.campo('Semestre', campoPeriodo, 'ano.1 ou ano.2')
+        ]),
+        previa,
+        C.el('div', { class: 'grid-fields' }, [
           C.el('label', { class: 'fld' }, [
             C.el('span', { text: 'Confirmação' }),
             C.el('input', { class: 'input', type: 'text', autocomplete: 'off',
@@ -586,6 +610,7 @@
         ]),
         C.el('div', { class: 'row', style: 'justify-content:flex-end;margin-top:18px' }, botao)
       ]));
+      desenharPrevia();
       conferir();
     }
 
@@ -606,7 +631,7 @@
             C.el('p', { style: 'margin:0 0 8px' }, [C.el('b', { text: 'Semestre ' + f.periodo + ' aberto.' })]),
             C.el('p', { class: 'muted', style: 'margin:0' },
               C.plural(r.feito.ocupacoes, 'reserva apagada', 'reservas apagadas') + ' · ' +
-              C.plural(r.feito.indices, 'índice zerado', 'índices zerados') + ' · ' +
+              C.plural(r.feito.indices, 'índice conferido', 'índices conferidos') + ' · ' +
               C.plural(r.feito.disciplinas, 'disciplina apagada', 'disciplinas apagadas') + '. ' +
               'Período: ' + C.fmtDiaAno(f.inicio) + ' – ' + C.fmtDiaAno(f.fim) + '.')
           ]));

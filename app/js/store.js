@@ -1339,11 +1339,14 @@
       tipoAtividade: dados.tipoAtividade === 'pos' ? 'pos' : 'graduacao',
       dias: dados.dias.slice().sort(), inicio: dados.inicio, fim: dados.fim,
       cadeirasPedidas: escopoSemCadeiras(dados.agrupamentoId, dados.escopo || 'a') ? null : quantidadeValida(dados),
-      /* A vigência nunca escapa do semestre: fora dele a agenda geraria
-         encontros que nenhuma tela consegue mostrar. */
-      vigenciaInicio: maiorISO(dados.vigenciaInicio, estado.semestre.inicio),
-      vigenciaFim: menorISO(dados.vigenciaFim, estado.semestre.fim),
-      periodoLetivo: estado.periodoLetivo,
+      /* Desde 14/12/2026 a vigência pode sair do semestre (reserva
+         antecipada do semestre seguinte): ela é gravada como veio, e o
+         formulário só avisa. O corte que existia aqui recortaria em
+         silêncio uma recorrência de 2027 para dentro de 2026. A agenda
+         navega sem limite, então nada fica invisível. */
+      vigenciaInicio: dados.vigenciaInicio,
+      vigenciaFim: dados.vigenciaFim,
+      periodoLetivo: periodoDe(dados.vigenciaInicio),
       excecoes: (dados.pular || []).map(function (d) {
         return {
           data: d, motivo: dados.motivoPular || 'Sem cadeira suficiente no lançamento da recorrência',
@@ -1604,6 +1607,7 @@
       o.dias = (dados.dias || []).slice().sort();
       o.vigenciaInicio = dados.vigenciaInicio;
       o.vigenciaFim = dados.vigenciaFim;
+      o.periodoLetivo = periodoDe(dados.vigenciaInicio);
     }
     o.turmaId = null;
     o.editadoPor = euId();
@@ -2512,14 +2516,16 @@
     }).then(function (r) { r.contagem = contagem; return r; });
   }
 
-  /* ── Backup e virada de semestre (10/12/2026) ─────────────────────────
-     A virada tira do banco as reservas (a coleção `ocupacoes` inteira:
-     recorrentes, pontuais, pedidos, excluídas, encontros alterados), zera o
-     `indices/{agrupamentoId}` de cada agrupamento e apaga as disciplinas
-     (com o vínculo dos professores, que mora nelas). Fica o resto:
+  /* ── Backup e virada de semestre (10/12/2026; ajustada em 14/12/2026) ──
+     A virada tira do banco as reservas que TERMINAM antes do início do
+     novo semestre (recorrentes, pontuais, pedidos, excluídas, encontros
+     alterados), tira essas mesmas entradas do `indices/{agrupamentoId}` e
+     apaga as disciplinas que nenhuma reserva restante usa (com o vínculo
+     dos professores, que mora nelas). O que cai a partir do início do novo
+     semestre FICA — é o que a coordenação já planejou com antecedência —, e
+     com ele o índice e as disciplinas de que depende. Fica também o resto:
      acessos, estrutura, parâmetros, manutenções, nomes nas cadeiras e o
-     legado `turmas`/`alunos`/`matriculas`, que não pesa e não aparece.
-     Nada é copiado para o semestre novo.
+     legado `turmas`/`alunos`/`matriculas`. Nada é copiado.
 
      É operação em massa: não passa por `avisando` e não gera e-mail.
      Também não passa por `persistir`, que desfaria o cache peça por peça —
@@ -2559,40 +2565,140 @@
     return d.getFullYear() + '.' + (d.getMonth() < 6 ? '1' : '2');
   }
 
+  /* ── Reserva fora do semestre (14/12/2026) ────────────────────────────
+     A coordenação planeja o semestre seguinte antes de virar: reservar
+     fora do semestre gravado é permitido, com um aviso neutro no
+     formulário. O que segue barrado é data passada (cadastro retroativo) e
+     data além de dois anos — guarda contra ano digitado errado, que geraria
+     milhares de encontros. */
+  function limiteFuturo() { return C.addDays(C.hojeISO(), 730); }
+  function dentroDoSemestre(iso) {
+    var s = estado.semestre || {};
+    if (!C.dataValida(s.inicio) || !C.dataValida(s.fim)) return true;
+    return iso >= s.inicio && iso <= s.fim;
+  }
+  /* Quantas das datas caem fora do semestre gravado. */
+  function foraDoSemestre(datas) {
+    return (datas || []).filter(function (d) { return !dentroDoSemestre(d); }).length;
+  }
+  function rotuloSemestre() {
+    var s = estado.semestre || {};
+    if (!C.dataValida(s.inicio) || !C.dataValida(s.fim)) return estado.periodoLetivo || '';
+    return estado.periodoLetivo + ' (' + C.fmtDia(s.inicio) + '–' + C.fmtDiaAno(s.fim) + ')';
+  }
+  /* Faixa de datas da visão "Por disciplina" e da folha dela: o semestre
+     gravado, esticado até a última reserva da disciplina. Quando todas as
+     reservas dela começam depois do semestre (só planejamento do
+     seguinte), a faixa começa na primeira delas, e não meses antes. */
+  function periodoDaDisciplina(id) {
+    var s = estado.semestre || {};
+    var ini = C.dataValida(s.inicio) ? s.inicio : C.hojeISO();
+    var fim = C.dataValida(s.fim) && s.fim >= ini ? s.fim : C.addDays(ini, 18 * 7);
+    var primeira = null, ultima = null;
+    reservasDaDisciplina(id).forEach(function (r) {
+      var a = r.tipo === 'pontual' ? r.data : r.vigenciaInicio;
+      var b = r.tipo === 'pontual' ? r.data : r.vigenciaFim;
+      if (C.dataValida(a) && (!primeira || a < primeira)) primeira = a;
+      if (C.dataValida(b) && (!ultima || b > ultima)) ultima = b;
+    });
+    if (primeira && primeira > fim) ini = primeira;
+    if (ultima && ultima > fim) fim = ultima;
+    return { inicio: ini, fim: fim };
+  }
+
+  /* O período letivo da reserva: o do semestre gravado quando ela começa
+     dentro dele; senão, o da própria data (jan–jun = .1). */
+  function periodoDe(iso) {
+    if (!C.dataValida(iso) || dentroDoSemestre(iso)) return estado.periodoLetivo;
+    return periodoDaData(iso);
+  }
+
+  /* Último dia em que a reserva acontece (documento cru). Recorrente:
+     o fim da vigência ou a véspera do encerramento; pontual: a data. */
+  function ultimoDiaDe(o) {
+    if (o.tipo === 'pontual') return o.data || '';
+    var f = o.vigenciaFim || '';
+    if (o.encerradaEm) f = menorISO(f, C.addDays(String(o.encerradaEm).slice(0, 10), -1));
+    return f;
+  }
+
   /* Prévia: o que sai e o que fica, contado sobre o MESMO retrato que foi
-     para o arquivo de backup. */
-  function planoDeVirada(backup) {
+     para o arquivo de backup. `inicioNovo` é o início do novo semestre: sai
+     a reserva cujo último dia é anterior a ele. O encontro alterado e a
+     recorrência de onde ele saiu andam JUNTOS — se um fica, o outro fica,
+     senão o "Desfazer alteração" apontaria para o nada. */
+  function planoDeVirada(backup, inicioNovo) {
     var col = backup.colecoes;
     function n(k) { return (col[k] || []).length; }
-    var oc = (col.ocupacoes || []).map(function (x) { return x.dados || {}; });
-    var disc = (col.disciplinas || []).map(function (x) { return x.dados || {}; });
+    var docs = (col.ocupacoes || []).map(function (x) {
+      var o = {}; Object.keys(x.dados || {}).forEach(function (k) { o[k] = x.dados[k]; }); o.id = x.id; return o;
+    });
+    var porId = {};
+    docs.forEach(function (o) { porId[o.id] = o; });
+    var fica = {};
+    docs.forEach(function (o) { if (C.dataValida(inicioNovo) && ultimoDiaDe(o) >= inicioNovo) fica[o.id] = true; });
+    /* Os pares encontro alterado ↔ recorrência, até estabilizar. */
+    var mudou = true;
+    while (mudou) {
+      mudou = false;
+      docs.forEach(function (o) {
+        var par = o.origemRecorrenciaId;
+        if (!par || !porId[par]) return;
+        if (fica[o.id] !== fica[par]) { fica[o.id] = fica[par] = true; mudou = true; }
+      });
+    }
+    var sai = docs.filter(function (o) { return !fica[o.id]; });
+    var ficam = docs.filter(function (o) { return fica[o.id]; });
+
+    var discUsadas = {};
+    ficam.forEach(function (o) { var d = disciplinaIdDe(o); if (d) discUsadas[d] = true; });
+    var disc = (col.disciplinas || []).map(function (x) { var d = x.dados || {}; return { id: x.id, nivel: d.nivel, professores: d.professores }; });
+    var discSai = disc.filter(function (d) { return !discUsadas[d.id]; });
+
+    var idsSai = {};
+    sai.forEach(function (o) { idsSai[o.id] = true; });
+    var itensSai = 0, itensFicam = 0;
+    (col.indices || []).forEach(function (x) {
+      ((x.dados && x.dados.itens) || []).forEach(function (i) { if (idsSai[i.id]) itensSai++; else itensFicam++; });
+    });
     var manut = (col.manutencoes || []).map(function (x) { return x.dados || {}; });
-    var itensIndice = 0;
-    (col.indices || []).forEach(function (x) { itensIndice += ((x.dados && x.dados.itens) || []).length; });
 
     var hoje = C.hojeISO(), fim = estado.semestre.fim;
     var porVir = 0;
-    if (C.dataValida(fim) && fim >= hoje) porVir = ocorrenciasIntervalo(hoje, fim).length;
+    if (C.dataValida(fim) && fim >= hoje) {
+      porVir = ocorrenciasIntervalo(hoje, menorISO(fim, C.dataValida(inicioNovo) ? C.addDays(inicioNovo, -1) : fim)).length;
+    }
 
+    function tipos(l) {
+      return {
+        total: l.length,
+        recorrentes: l.filter(function (o) { return o.tipo !== 'pontual'; }).length,
+        pontuais: l.filter(function (o) { return o.tipo === 'pontual' && (!o.situacao || o.situacao === 'aprovada'); }).length,
+        pedidos: l.filter(function (o) { return o.tipo === 'pontual' && o.situacao && o.situacao !== 'aprovada'; }).length,
+        excluidas: l.filter(function (o) { return !!o.excluidaEm; }).length
+      };
+    }
     return {
+      inicioNovo: inicioNovo,
       ids: {
-        ocupacoes: (col.ocupacoes || []).map(function (x) { return x.id; }),
-        disciplinas: (col.disciplinas || []).map(function (x) { return x.id; }),
-        indices: (col.indices || []).map(function (x) { return x.id; })
+        ocupacoes: sai.map(function (o) { return o.id; }),
+        disciplinas: discSai.map(function (d) { return d.id; }),
+        indices: (col.indices || []).map(function (x) { return x.id; }),
+        /* Tudo o que o backup tem, para a conferência de "gravado depois". */
+        noBackup: docs.map(function (o) { return o.id; }).concat(disc.map(function (d) { return d.id; }))
       },
       sai: {
-        ocupacoes: oc.length,
-        recorrentes: oc.filter(function (o) { return o.tipo !== 'pontual'; }).length,
-        pontuais: oc.filter(function (o) { return o.tipo === 'pontual' && (!o.situacao || o.situacao === 'aprovada'); }).length,
-        pedidos: oc.filter(function (o) { return o.tipo === 'pontual' && o.situacao && o.situacao !== 'aprovada'; }).length,
-        excluidas: oc.filter(function (o) { return !!o.excluidaEm; }).length,
-        indices: n('indices'), itensIndice: itensIndice,
-        disciplinas: disc.length,
-        graduacao: disc.filter(function (d) { return d.nivel !== 'pos'; }).length,
-        pos: disc.filter(function (d) { return d.nivel === 'pos'; }).length,
-        comProfessores: disc.filter(function (d) { return (d.professores || []).length > 0; }).length
+        reservas: tipos(sai),
+        itensIndice: itensSai,
+        disciplinas: discSai.length,
+        graduacao: discSai.filter(function (d) { return d.nivel !== 'pos'; }).length,
+        pos: discSai.filter(function (d) { return d.nivel === 'pos'; }).length,
+        comProfessores: discSai.filter(function (d) { return (d.professores || []).length > 0; }).length
       },
       fica: {
+        reservas: tipos(ficam),
+        itensIndice: itensFicam,
+        disciplinas: disc.length - discSai.length,
         autorizados: n('autorizados'), agrupamentos: n('agrupamentos'), clinicas: n('clinicas'),
         config: n('config'),
         manutencoes: manut.length,
@@ -2606,18 +2712,24 @@
     };
   }
 
-  /* Executa a virada. `novo` = { periodoLetivo, inicio, fim }.
-     `aoAvancar(texto)` narra o passo para a tela.
+  /* Executa a virada. `novo` = { periodoLetivo, inicio, fim }; `plano` é o
+     de planoDeVirada com o MESMO início. `aoAvancar(texto)` narra o passo.
      Antes de apagar, confere que o banco não ganhou reserva nem disciplina
-     DEPOIS do backup: o que não está no arquivo não pode sair. */
+     DEPOIS do backup: o que não está no arquivo não pode sair, e reserva
+     nova pode usar disciplina que o plano mandaria apagar. */
   function executarVirada(plano, novo, aoAvancar) {
     function narrar(t) { if (aoAvancar) aoAvancar(t); }
     var etapa = 'conferência';
     var feito = { ocupacoes: 0, indices: 0, disciplinas: 0 };
     var noBackup = {};
-    plano.ids.ocupacoes.concat(plano.ids.disciplinas).forEach(function (id) { noBackup[id] = true; });
+    plano.ids.noBackup.forEach(function (id) { noBackup[id] = true; });
     var atuais = {};
+    function presentes(ids, k) { return ids.filter(function (id) { return atuais[k].indexOf(id) !== -1; }); }
 
+    if (plano.inicioNovo !== novo.inicio) {
+      return global.Promise.resolve({ ok: false, etapa: etapa, feito: feito,
+        mensagem: 'A prévia foi feita para outro início de semestre. Confira as datas de novo.' });
+    }
     narrar('Conferindo o banco contra o backup…');
     return global.Promise.all(SAI_NA_VIRADA.map(function (k) {
       return N.lerColecao(k).then(function (l) { atuais[k] = l.map(function (d) { return d.id; }); });
@@ -2628,22 +2740,26 @@
           '(gravado depois dele). Nada foi apagado. Feche, abra de novo e baixe um backup novo.' };
       }
       etapa = 'reservas';
-      narrar('Apagando ' + C.plural(atuais.ocupacoes.length, 'reserva') + '…');
-      return N.apagarEmLotes('ocupacoes', atuais.ocupacoes, function (c, i, t) { feito.ocupacoes = i; narrar('Reservas: ' + i + ' de ' + t); });
+      var ids = presentes(plano.ids.ocupacoes, 'ocupacoes');
+      narrar('Apagando ' + C.plural(ids.length, 'reserva') + ' encerrada antes de ' + C.fmtDiaAno(novo.inicio) + '…');
+      return N.apagarEmLotes('ocupacoes', ids, function (c, i, t) { feito.ocupacoes = i; narrar('Reservas: ' + i + ' de ' + t); });
     }).then(function (q) {
       feito.ocupacoes = q;
       etapa = 'índices';
-      /* Todo índice existente e o de todo agrupamento: zerado, não apagado. */
+      /* Cada índice perde só as entradas das reservas que saíram, numa
+         transação (pode haver gente reservando 2027 ao mesmo tempo). */
       var ags = atuais.indices.slice();
-      estado.agrupamentos.forEach(function (g) { if (ags.indexOf(g.id) === -1) ags.push(g.id); });
-      narrar('Zerando ' + C.plural(ags.length, 'índice') + ' de cadeiras…');
+      narrar('Tirando as reservas apagadas de ' + C.plural(ags.length, 'índice') + ' de cadeiras…');
       return ags.reduce(function (p, ag) {
-        return p.then(function () { return N.zerarIndice(ag).then(function () { feito.indices++; }); });
+        return p.then(function () {
+          return N.tirarDoIndice(ag, plano.ids.ocupacoes).then(function () { feito.indices++; });
+        });
       }, global.Promise.resolve());
     }).then(function () {
       etapa = 'disciplinas';
-      narrar('Apagando ' + C.plural(atuais.disciplinas.length, 'disciplina') + '…');
-      return N.apagarEmLotes('disciplinas', atuais.disciplinas, function (c, i, t) { feito.disciplinas = i; narrar('Disciplinas: ' + i + ' de ' + t); });
+      var ids = presentes(plano.ids.disciplinas, 'disciplinas');
+      narrar('Apagando ' + C.plural(ids.length, 'disciplina') + ' sem reserva…');
+      return N.apagarEmLotes('disciplinas', ids, function (c, i, t) { feito.disciplinas = i; narrar('Disciplinas: ' + i + ' de ' + t); });
     }).then(function (q) {
       feito.disciplinas = q;
       etapa = 'semestre';
@@ -2993,6 +3109,8 @@
     planoDeLimpeza: planoDeLimpeza, executarLimpeza: executarLimpeza,
     montarBackup: montarBackup, nomeDoBackup: nomeDoBackup, periodoDaData: periodoDaData,
     planoDeVirada: planoDeVirada, executarVirada: executarVirada,
+    limiteFuturo: limiteFuturo, dentroDoSemestre: dentroDoSemestre, foraDoSemestre: foraDoSemestre,
+    rotuloSemestre: rotuloSemestre, periodoDe: periodoDe, periodoDaDisciplina: periodoDaDisciplina,
     manutencoesAbertas: manutencoesAbertas, cadeiraEmManutencao: cadeiraEmManutencao,
     cadeirasOperantes: cadeirasOperantes, historicoCadeira: historicoCadeira,
     ocorrenciasDoDia: ocorrenciasDoDia, ocorrenciasIntervalo: ocorrenciasIntervalo,
