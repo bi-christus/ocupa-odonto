@@ -458,9 +458,14 @@ Consequências para quem mexer aqui:
 
 - **Use os seletores.** `S.especializacoes()`, `S.disciplinasDeGraduacao()`,
   `S.disciplinasDoNivel(nivel)`, `S.disciplinasDoProfessor(uid)`.
-- **Rotule pelo Store.** `S.rotuloDisciplina` (código na graduação, nome na
-  pós), `S.rotuloDisciplinaLongo`, `S.subtituloDisciplina`. Montar rótulo na mão
-  estoura quando a disciplina foi apagada por fora.
+- **Rotule pelo Store.** `S.rotuloDisciplina` é o NOME nos dois níveis (desde
+  22/12/2026, pedido da coordenação: a fila mostrava "Graduação · 55019"); o
+  código só entra quando falta o nome. `S.subtituloDisciplina` é o texto de
+  apoio: "cód. 55019" na graduação, "Pós-graduação" na pós.
+  `S.rotuloDisciplinaLongo` traz código e nome, para seletores, detalhe, CSV e
+  e-mails. Título e subtítulo nunca repetem o nome. Montar rótulo na mão
+  estoura quando a disciplina foi apagada por fora. Chamado de manutenção
+  antigo guarda em `impacto.turmasAfetadas` o título da época, com o código.
 - `codigo` da especialização é gerado (`POS-01`, `POS-02`…) só porque o
   documento e as colunas de CSV contam com ele.
 - Excluir disciplina (graduação ou pós) com reserva é bloqueado — tire as
@@ -1281,6 +1286,10 @@ recorrência sem mexer na regra — exceção + pontual na mesma transação, co
 desfazer, cancelar, excluir/recuperar e encerrar coerentes. Verificado no
 harness nos três perfis (com o e-mail pela função local) e em 42 testes da
 função; nenhum e-mail real e nada gravado em produção.
+
+Em 22/12/2026 (pedido da Elisa), nome da disciplina no lugar do código nos
+rótulos (fila, painel, agenda, ocupação agora, acessos). Verificado no harness
+nos três perfis e nos 42 testes da função.
 
 ### Pendências
 

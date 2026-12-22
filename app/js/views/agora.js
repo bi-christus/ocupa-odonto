@@ -389,7 +389,7 @@
             (st === 'em_andamento' ? ' agora' : ''),
           style: 'left:' + ((a - ini) / span * 100) + '%;width:' + ((b - a) / span * 100) +
             '%;top:' + (baseTopo + niveis[k] * sub + 3) + 'px;height:' + Math.max(8, sub - 6) + 'px',
-          title: S.rotuloEscopo(o.agrupamentoId, o.escopo) + ' · ' + o.inicio + '–' + o.fim + ' · ' +
+          title: o.titulo + ' · ' + S.rotuloEscopo(o.agrupamentoId, o.escopo) + ' · ' + o.inicio + '–' + o.fim + ' · ' +
             C.plural(o.cadeiras, 'cadeira', 'cadeiras') + ' (' + S.textoCadeiras(o.cadeirasLista) + ')',
           onclick: function () { global.Agenda.detalhe(o); }
         }, [
@@ -519,9 +519,11 @@
     var atrib = S.atribuicaoDaCadeira(o.chave, n);
     var al = atrib && atrib.alunoId ? S.aluno(atrib.alunoId) : null;
     var gerir = S.podeGerirCadeiras(o);
+    var disc = S.disciplina(o.disciplinaId);
     caixa.appendChild(C.el('div', { class: 'stack', style: 'gap:0' }, [
       U.kv('Reserva', rotuloOcorrencia(ref, o)),
-      o.subtitulo ? U.kv(o.nivel === 'pos' ? 'Especialização' : 'Disciplina', o.subtitulo) : null,
+      /* A linha "Reserva" já traz o nome; aqui vai o código com o nome. */
+      disc ? U.kv(o.nivel === 'pos' ? 'Especialização' : 'Disciplina', S.rotuloDisciplinaLongo(disc)) : null,
       U.kv('Professor coordenador', S.nomePessoa(o.responsavelId)),
       U.kv('Horário', o.inicio + '–' + o.fim),
       U.kv('Cadeiras da reserva', C.plural(o.cadeiras, 'cadeira', 'cadeiras') + ' · ' + S.textoCadeiras(o.cadeirasLista)),

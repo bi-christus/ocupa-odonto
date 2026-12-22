@@ -586,7 +586,7 @@
     var linhas = [['Nome', 'E-mail', 'Nível de acesso', 'Situação', 'Disciplinas', 'Último acesso', 'Permissões']];
     S.estado.usuarios.forEach(function (u) {
       linhas.push([u.nome, u.email, A.nomePerfil(u.perfil), u.ativo ? 'ativo' : 'suspenso',
-        S.disciplinasDoProfessor(u.id).map(S.rotuloDisciplina).join(', '),
+        S.disciplinasDoProfessor(u.id).map(S.rotuloDisciplinaLongo).join('; '),
         u.ultimoAcesso ? C.fmtCarimbo(u.ultimoAcesso) : '',
         A.permissoesDe(u.perfil).length]);
     });
