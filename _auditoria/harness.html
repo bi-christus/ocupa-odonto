@@ -67,7 +67,10 @@
       { id: 'd2', codigo: 'ODO-402', nome: 'Prótese Dentária' },
       { id: 'd3', codigo: 'POS-01', nome: 'Implantodontia T1', nivel: 'pos' },
       { id: 'd4', codigo: 'POS-02', nome: 'Implantodontia T2', nivel: 'pos', professores: ['prof@teste.br'] },
-      { id: 'd5', codigo: 'POS-03', nome: 'Endodontia', nivel: 'pos', professores: [] }
+      { id: 'd5', codigo: 'POS-03', nome: 'Endodontia', nivel: 'pos', professores: [] },
+      /* Nome comprido, como os das eletivas: é ele que aparece nos rótulos. */
+      { id: 'd6', codigo: '90019', nome: 'Eletiva - Reabilitação Estética e Funcional do Sorriso', nivel: 'graduacao',
+        professores: ['prof@teste.br'] }
     ];
     var turmas = [
       { id: 't1', disciplinaId: 'd1', codigo: 'T1', professorCoordenadorId: 'prof@teste.br', periodoLetivo: s.periodoLetivo },
@@ -109,6 +112,9 @@
       pont('p2', 'ag4', 'b', { data: C.addDays(seg, 2), inicio: '07:40', fim: '11:20', tipoAtividade: 'pos',
         disciplinaId: 'd4', responsavelId: 'prof@teste.br', situacao: 'pendente', cadeirasPedidas: 10,
         descricao: 'T2 · cirurgia guiada', criadoPor: 'prof@teste.br' }),
+      pont('p5', 'ag4', 'a', { data: C.addDays(seg, 3), inicio: '13:40', fim: '17:20', tipoAtividade: 'graduacao',
+        disciplinaId: 'd6', responsavelId: 'prof@teste.br', situacao: 'pendente', cadeirasPedidas: 8,
+        descricao: 'T1 · eletiva', criadoPor: 'prof@teste.br' }),
       /* Pontual antiga: turma, tipo legado, integral. */
       pont('p3', 'ag1', 'b', { data: C.addDays(seg, 5), inicio: '07:40', fim: '11:20', tipoAtividade: 'reposicao',
         turmaId: 't1', responsavelId: 'coord@teste.br', situacao: 'aprovada', descricao: 'Reposição do feriado.' }),

@@ -345,7 +345,7 @@
             C.el('b', { style: 'font-weight:600', text: o.titulo }),
             C.el('span', {
               class: 'muted',
-              /* `subtitulo` é o nome da disciplina e vem vazio na atividade
+              /* `subtitulo` é o código da disciplina e vem vazio na atividade
                  pontual sem turma — sem a guarda sobraria um ' · ' solto. */
               text: (o.subtitulo ? ' · ' + o.subtitulo : '') +
                 ' · ' + S.nomePessoa(o.responsavelId) +

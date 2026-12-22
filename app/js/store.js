@@ -465,12 +465,12 @@
      passa por aqui, e uma disciplina apagada direto no console do Firebase
      estourava TypeError dentro da montagem das ocorrências — o que derruba
      Agenda, Painel e Agora de uma vez.
-     Na pós o nome da especialização É o rótulo; na graduação o rótulo curto
-     é o código, e o nome vai para a linha de apoio. */
+     O rótulo é o NOME nos dois níveis (22/12/2026, pedido da coordenação:
+     "55019" não dizia nada a quem aprova). O código da graduação desce para
+     a linha de apoio, e é o rótulo só de disciplina sem nome. */
   function rotuloDisciplina(d) {
     if (!d) return '—';
-    if (ehEspecializacao(d)) return d.nome;
-    return d.codigo || d.nome;
+    return d.nome || d.codigo || '—';
   }
   function rotuloDisciplinaLongo(d) {
     if (!d) return '—';
@@ -479,7 +479,8 @@
   }
   function subtituloDisciplina(d) {
     if (!d) return '';
-    return ehEspecializacao(d) ? 'Pós-graduação' : d.nome;
+    if (ehEspecializacao(d)) return 'Pós-graduação';
+    return d.nome && d.codigo ? 'cód. ' + d.codigo : '';
   }
 
   /* Professores vinculados. Gravados em `professores` desde 05/10/2026; a
@@ -684,9 +685,8 @@
          05/10/2026 é o escopo inteiro, e `integral` diz isso. */
       cadeiras: b.cadeiras, cadeirasLista: b.cadeirasLista, integral: b.integral,
       semCadeiras: b.semCadeiras, disciplinaRotulo: b.disciplinaRotulo,
-      /* Pelo rótulo do Store: é o único que sabe que a pós se chama pelo nome
-         da especialização — e o único que não estoura quando a disciplina
-         foi apagada por fora, no console. */
+      /* Pelo rótulo do Store: é o que não estoura quando a disciplina foi
+         apagada por fora, no console. */
       titulo: b.d ? rotuloDisciplina(b.d) : (b.disciplinaId ? 'Disciplina removida' : 'Sem disciplina'),
       subtitulo: subtituloDisciplina(b.d),
       responsavelId: b.responsavelId,
@@ -703,7 +703,7 @@
      17/09/2026 — cada pessoa escrevia num formato diferente e a mesma
      atividade aparecia com três nomes diferentes na agenda.
      `titulo` aparece sozinho em dez lugares (bloco da agenda, gantt, CSV,
-     toasts), por isso carrega o tipo junto; o nome da disciplina vai para
+     toasts), por isso carrega o tipo junto; o código da disciplina vai para
      `subtitulo`, como na recorrente. */
   function tituloPontual(p) {
     var did = disciplinaIdDe(p), d = disciplina(did);
